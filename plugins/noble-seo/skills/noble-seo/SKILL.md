@@ -15,7 +15,7 @@ If `CLAUDE_PLUGIN_ROOT` is not set (skills copied by hand), find `nseo.py` with 
 `~/.claude/skills/noble-seo/scripts/` or the project's `.claude/skills/noble-seo/scripts/`.
 Use `python3` if `python` is not found.
 
-`nseo` needs only Python 3.9+ (standard library; no `pip install`). Output is JSON on stdout;
+`nseo` needs only Python 3.10+ (standard library; no `pip install`). Output is JSON on stdout;
 add `--format md` for a markdown table. Findings carry `severity` (`blocker | high | medium |
 low | info`), `code`, `message`, `evidence`. Run `nseo --help` or `nseo <command> --help` for
 options.

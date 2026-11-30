@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""nseo — the noble-seo command-line helper. Python 3.9+, standard library only.
+"""nseo — the noble-seo command-line helper. Python 3.10+, standard library only.
 
 Run `python nseo.py --help` or `python nseo.py <command> --help`.
 """

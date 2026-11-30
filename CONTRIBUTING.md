@@ -16,7 +16,7 @@ Thanks for helping. The bar for this repo is **accurate, checkable, current**.
 
 ## Changing `nseo`
 
-- Standard library only, Python 3.9+, works on Windows/macOS/Linux.
+- Standard library only, Python 3.10+, works on Windows/macOS/Linux.
 - Add a test in `tests/test_nseo.py` for every new check.
 - Run `python -m unittest discover -s tests -v` and `python scripts/check_skills.py` before opening a PR.
 

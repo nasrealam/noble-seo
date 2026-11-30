@@ -9,7 +9,7 @@ SEO tools skip — **app stores, package registries, deep links, split tests, Me
 hacked-site cleanup** — and keeps the classic audit, schema, content and AI-search work.
 
 - 19 skills + 2 subagents, one entry point: just ask Claude to "improve my SEO"
-- `nseo`: a tested, zero-dependency CLI (Python 3.9+ standard library only) — 15 commands
+- `nseo`: a tested, zero-dependency CLI (Python 3.10+ standard library only) — 15 commands
 - Works on Windows, macOS and Linux; no paid API required
 - Never commits, pushes, submits or uploads without asking you first
 
@@ -131,7 +131,7 @@ python -m unittest discover -s tests -v
 python scripts/check_skills.py
 ```
 
-CI runs both on Windows, macOS and Linux with Python 3.9 and 3.13. See
+CI runs both on Windows, macOS and Linux with Python 3.10 and 3.13. See
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
