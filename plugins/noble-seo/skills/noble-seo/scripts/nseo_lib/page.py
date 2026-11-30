@@ -162,7 +162,13 @@ def analyze_html(html: str, url: str | None = None, headers: dict | None = None,
     # --- content / links
     text = p.visible_text()
     words = len(text.split())
-    if words < 200 and indexable:
+    js_app = any(s.get("src") and (s.get("type") == "module" or "/assets/" in s["src"] or ".js" in s["src"])
+                 for s in p.scripts)
+    if words < 50 and indexable and js_app:
+        F.append(finding("high", "content-js-only", "Only ~%d visible words in the server HTML and the page loads a "
+                         "JavaScript app: crawlers that don't run JS, link previews and most AI crawlers see an almost "
+                         "empty page. Prerender/SSR public pages (see seo-code)." % words))
+    elif words < 200 and indexable:
         F.append(finding("info", "thin-content", "Only ~%d visible words in the server HTML. If the page "
                          "renders content with JavaScript, crawlers may see less." % words))
     links = []

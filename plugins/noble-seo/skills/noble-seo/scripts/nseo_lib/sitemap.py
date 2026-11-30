@@ -40,23 +40,31 @@ def parse_sitemap(body: bytes):
     return kind, entries
 
 
-def discover(url: str) -> list:
-    """Sitemap URLs for a site: robots.txt Sitemap lines, else /sitemap.xml."""
+def discover(url: str, with_flag: bool = False):
+    """Sitemap URLs for a site: robots.txt Sitemap lines, else /sitemap.xml (a guess)."""
     from .robots import Robots
     base = origin(url)
     r = fetch(base + "/robots.txt")
     if r.ok:
         sms = Robots(r.text()).sitemaps
         if sms:
-            return sms
-    return [base + "/sitemap.xml"]
+            return (sms, False) if with_flag else sms
+    guess = [base + "/sitemap.xml"]
+    return (guess, True) if with_flag else guess
 
 
-def load_all(url: str, F: list, max_children: int = 50) -> list:
-    """Load a sitemap or index recursively; returns url entries with a 'sitemap' key."""
+def load_all(url: str, F: list, max_children: int = 50, guessed: bool = False) -> list:
+    """Load a sitemap or index recursively; returns url entries with a 'sitemap' key.
+
+    `guessed` means nobody declared this URL (we tried /sitemap.xml by default), so a 404
+    means "no sitemap" rather than "declared sitemap is broken"."""
     r = fetch(url, max_bytes=MAX_BYTES + 1, extra_headers={"Accept": "application/xml,text/xml,*/*"})
     if r.error or r.status != 200:
-        F.append(finding("high", "sitemap-unreachable", "Sitemap %s → %s" % (url, r.error or r.status)))
+        if guessed and r.status in (404, 410):
+            F.append(finding("medium", "sitemap-missing", "No sitemap: robots.txt declares none and %s returns %d. "
+                             "Small sites can be found without one, but a sitemap speeds discovery." % (url, r.status)))
+        else:
+            F.append(finding("high", "sitemap-unreachable", "Sitemap %s → %s" % (url, r.error or r.status)))
         return []
     if len(r.body) > MAX_BYTES:
         F.append(finding("high", "sitemap-too-big", "%s is over 50 MB uncompressed; split it." % url))
@@ -86,13 +94,14 @@ def load_all(url: str, F: list, max_children: int = 50) -> list:
 def cmd_sitemap(args) -> dict:
     F: list = []
     target = ensure_url(args.url)
+    guessed = False
     if urllib.parse.urlsplit(target).path in ("", "/"):
-        sitemaps = discover(target)
+        sitemaps, guessed = discover(target, with_flag=True)
     else:
         sitemaps = [target]
     entries = []
     for sm in sitemaps:
-        entries += load_all(sm, F)
+        entries += load_all(sm, F, guessed=guessed)
     host = urllib.parse.urlsplit(sitemaps[0]).netloc if sitemaps else ""
     locs = [e.get("loc", "") for e in entries]
     bad = [l for l in locs if not re.match(r"^https?://", l)]

@@ -244,6 +244,27 @@ class RepoTests(unittest.TestCase):
             self.assertIn("https://example.com", res["production_url_candidates"])
             self.assertTrue(res["monorepo"])
 
+    def test_vite_routes_skip_nested_and_flag_description(self):
+        with tempfile.TemporaryDirectory() as d:
+            write(d, "vite.config.ts", "export default {}")
+            write(d, "package.json", json.dumps({"name": "site", "private": True, "devDependencies": {"vite": "5"}}))
+            write(d, "index.html", "<!doctype html><html><head><title>Home</title><meta name='description' content='x'></head></html>")
+            write(d, "about/index.html", "<!doctype html><html><head><title>About</title></head></html>")
+            write(d, "dist/index.html", '<!doctype html><html><head><meta property="og:url" content="https://me.example.io/"></head></html>')
+            write(d, "other/package.json", "{}")
+            write(d, "other/src/index.html", "<!doctype html><html><head><title>Other</title></head></html>")
+            _, res = run_cli("routes", d)
+            self.assertEqual(res["framework"], "Vite (HTML entry points)")
+            self.assertEqual({r["route"] for r in res["routes"]}, {"/", "/about"})
+            self.assertIn("route-no-description", codes(res))
+            _, det = run_cli("detect", d)
+            self.assertIn("https://me.example.io", det["production_url_candidates"])
+
+    def test_js_only_page(self):
+        html = ('<!doctype html><html lang="en"><head><title>My portfolio site</title>'
+                '<script type="module" src="/assets/index-abc.js"></script></head><body><div id="app"></div></body></html>')
+        self.assertIn("content-js-only", codes(analyze_html(html, url="https://example.com/")))
+
     def test_spam_scan_dir(self):
         with tempfile.TemporaryDirectory() as d:
             write(d, "wp/index.php", "<?php eval(base64_decode('ZWNobyAxOw==')); ?>")
@@ -292,6 +313,19 @@ class LiveServerTests(unittest.TestCase):
         self.assertIn("duplicate-titles", c)
         self.assertIn("duplicate-descriptions", c)
         self.assertEqual(res["pages_crawled"], 3)
+
+    def test_missing_sitemap_is_medium_not_unreachable(self):
+        with tempfile.TemporaryDirectory() as d:
+            write(d, "robots.txt", "User-agent: *\nDisallow: /private/\n")
+            srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(_Handler, directory=d))
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            try:
+                _, res = run_cli("sitemap", "http://127.0.0.1:%d" % srv.server_address[1])
+            finally:
+                srv.shutdown()
+        c = codes(res)
+        self.assertIn("sitemap-missing", c)
+        self.assertNotIn("sitemap-unreachable", c)
 
     def test_page_and_robots(self):
         _, res = run_cli("page", self.base + "/a.html")
