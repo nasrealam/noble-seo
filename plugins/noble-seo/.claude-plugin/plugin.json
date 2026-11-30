@@ -1,0 +1,12 @@
+{
+  "name": "noble-seo",
+  "version": "0.1.0",
+  "description": "SEO skills for Claude Code that fix your code, not just audit your URL: websites, apps, store listings, deep links, AI search, schema, technical audits, split tests, commerce, security and performance.",
+  "author": {
+    "name": "Nasre Alam"
+  },
+  "homepage": "https://github.com/nasrealam/noble-seo",
+  "repository": "https://github.com/nasrealam/noble-seo",
+  "license": "MIT",
+  "keywords": ["seo", "aso", "geo", "ai-search", "schema", "technical-seo", "nextjs", "app-store", "core-web-vitals", "claude-code"]
+}

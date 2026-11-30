@@ -1,0 +1,15 @@
+{
+  "name": "noble-seo",
+  "description": "noble-seo: SEO skills for Claude Code that fix your code, not just audit your URL — websites, apps, stores and AI search.",
+  "owner": {
+    "name": "Nasre Alam"
+  },
+  "plugins": [
+    {
+      "name": "noble-seo",
+      "source": "./plugins/noble-seo",
+      "description": "19 SEO skills + 2 agents + a tested, zero-dependency CLI: codebase-aware fixes for 10+ frameworks, app store & package listing optimization, deep links, AI search (GEO), schema, technical audits, split testing, Merchant Center, hacked-site cleanup, Core Web Vitals and more.",
+      "category": "marketing"
+    }
+  ]
+}
