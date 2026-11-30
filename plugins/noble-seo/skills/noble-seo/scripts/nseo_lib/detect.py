@@ -147,6 +147,15 @@ def detect(root: str) -> dict:
             for l in lay:
                 for m in re.finditer(r"metadataBase\s*:\s*new URL\(\s*['\"](https?://[^'\"]+)", _read(l)):
                     urls.add(m.group(1))
+    # Built output often has the real origin baked in (env vars resolved at build time).
+    for s in [x for x in surfaces if x["type"] == "website"]:
+        for out_dir in ("dist", "build", "out", "public", "_site", "docs"):
+            idx = os.path.join(root, s["path"], out_dir, "index.html")
+            if os.path.isfile(idx):
+                html = _read(idx, 200_000)
+                for m in re.finditer(r"<(?:link[^>]+rel=[\"']canonical[\"'][^>]+href|meta[^>]+property=[\"']og:url[\"'][^>]+content)"
+                                     r"=[\"'](https?://[^\"']+)", html, re.I):
+                    urls.add(m.group(1).rstrip("/"))
     seen, uniq = set(), []
     for s in surfaces:  # one entry per app framework (e.g. Tauri found via dep and tauri.conf.json)
         key = (s["type"], s.get("framework")) if s["type"] == "app" else (s["type"], s.get("framework"), s["path"])
@@ -331,12 +340,27 @@ def cmd_routes(args) -> dict:
         rows = _rows_simple(j(root, "src", "pages"), root, (".tsx", ".jsx", ".ts", ".js"), "Gatsby", _pages_route)
         notes.append("Gatsby: pages created in gatsby-node createPages are not listed here.")
     else:
-        html = []
+        html, nested = [], []
         for dirpath, dirnames, files in os.walk(root):
-            dirnames[:] = [d for d in dirnames if d not in SKIP and not d.startswith(".")]
+            keep = []
+            for d in dirnames:
+                if d in SKIP or d.startswith("."):
+                    continue
+                if os.path.isfile(j(dirpath, d, "package.json")):  # a separate project: audit it on its own
+                    nested.append(os.path.relpath(j(dirpath, d), root))
+                    continue
+                keep.append(d)
+            dirnames[:] = keep
             html += [j(dirpath, f) for f in files if f.endswith(".html")]
+        if nested:
+            notes.append("Skipped nested projects (run `nseo routes` on each): %s" % ", ".join(nested))
         if html:
-            framework = "Static HTML"
+            is_vite = bool(glob.glob(j(root, "vite.config.*")))
+            framework = "Vite (HTML entry points)" if is_vite else "Static HTML"
+            if is_vite:
+                notes.append("Vite: each .html file is a page entry. If the body is rendered by JavaScript, "
+                             "crawlers and link previews only see what's in the HTML file - check the built "
+                             "output with `nseo page dist/index.html`.")
             for p in html[:2000]:
                 src = _read(p)
                 if not re.search(r"<html|<!doctype", src[:2000], re.I):
@@ -357,6 +381,10 @@ def cmd_routes(args) -> dict:
                              len(none), " (check whether a layout supplies it, then verify in the built HTML)"
                              if layout_based else " and inherit none"),
                          [r["route"] for r in none[:30]]))
+    no_desc = [r for r in rows if r.get("has_description") is False and r["metadata"] == "own"]
+    if no_desc and framework in ("Static HTML", "Vite (HTML entry points)"):
+        F.append(finding("medium", "route-no-description", "%d pages have a title but no meta description." % len(no_desc),
+                         [r["route"] for r in no_desc[:30]]))
     dyn_inh = [r for r in rows if r.get("dynamic") and r["metadata"] == "inherited"]
     if dyn_inh:
         F.append(finding("medium", "dynamic-generic-metadata", "Dynamic routes only inherit layout metadata, so every item shares one title.",
