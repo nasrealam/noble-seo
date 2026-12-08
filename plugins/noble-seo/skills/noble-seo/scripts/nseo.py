@@ -51,7 +51,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("url")
     s.add_argument("--max", type=int, default=200)
     s.add_argument("--workers", type=int, default=6)
-    s.add_argument("--delay", type=float, default=0.0, help="seconds to wait between batches")
+    s.add_argument("--delay", type=float, default=0.0, help="minimum seconds between request starts (across all workers)")
     s.add_argument("--ua")
     s.add_argument("--no-sitemap", action="store_true", help="skip sitemap/orphan comparison")
     s.set_defaults(fn=cmd_crawl)
