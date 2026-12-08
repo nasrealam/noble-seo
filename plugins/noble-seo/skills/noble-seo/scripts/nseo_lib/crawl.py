@@ -4,6 +4,7 @@ from __future__ import annotations
 import collections
 import concurrent.futures as cf
 import json
+import threading
 import time
 import urllib.parse
 
@@ -46,7 +47,23 @@ def cmd_crawl(args) -> dict:
     depth = {start: 0}
     blocked = []
 
+    throttle = threading.Lock()
+    next_slot = [0.0]
+    min_gap = float(args.delay or 0)
+
+    def wait_turn():
+        """Space request starts at least --delay seconds apart across all workers."""
+        if not min_gap:
+            return
+        with throttle:
+            now = time.monotonic()
+            start_at = max(now, next_slot[0])
+            next_slot[0] = start_at + min_gap
+        if start_at > now:
+            time.sleep(start_at - now)
+
     def work(u):
+        wait_turn()
         r = fetch(u, ua=args.ua)
         row = {"url": u, "status": r.status, "final_url": r.final_url, "redirects": len(r.chain),
                "error": r.error}
@@ -85,8 +102,6 @@ def cmd_crawl(args) -> dict:
                             blocked.append(l)
                             continue
                         queue.append(l)
-            if args.delay:
-                time.sleep(float(args.delay))
 
     # --- site-level analysis
     rows = list(pages.values())

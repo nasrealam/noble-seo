@@ -5,7 +5,7 @@ import os
 import re
 import urllib.parse
 
-from .core import (Response, fetch, finding, is_html, jsonld_types, normalize_url, parse_html,
+from .core import (Response, fetch, fetch_failed, finding, is_html, jsonld_types, normalize_url, parse_html,
                    sort_findings, count_findings, ensure_url)
 
 HREFLANG_RE = re.compile(r"^(x-default|[a-z]{2,3}(-[a-z]{4})?(-(?!uk$)[a-z]{2})?)$", re.I)  # no UN M.49 (es-419); UK -> GB
@@ -236,7 +236,7 @@ def cmd_page(args) -> dict:
         r = fetch(url, ua=args.ua)
         if r.error:
             return {"command": "page", "target": url, "error": r.error,
-                    "findings": [finding("blocker", "fetch-failed", r.error)]}
+                    "findings": [fetch_failed(r.error)]}
         res = analyze_html(r.text(), url=r.final_url, headers=r.headers, status=r.status)
         if r.chain:
             sev = "medium" if len(r.chain) > 1 else "info"
@@ -261,7 +261,7 @@ def cmd_headers(args) -> dict:
     F = []
     if r.error:
         return {"command": "headers", "url": url, "error": r.error,
-                "findings": [finding("blocker", "fetch-failed", r.error)]}
+                "findings": [fetch_failed(r.error)]}
     h = r.headers
     if r.status >= 400:
         F.append(finding("blocker", "http-error", "HTTP %d" % r.status))

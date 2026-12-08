@@ -135,6 +135,55 @@ Disallow: /
         self.assertTrue(r.allowed("X", "/a")[0])
 
 
+class RobotsMatchingTests(unittest.TestCase):
+    def test_exact_token_not_prefix(self):
+        r = Robots("User-agent: Google\nDisallow: /\n")
+        self.assertTrue(r.allowed("Googlebot", "/")[0])
+        r = Robots("User-agent: Applebot\nDisallow: /\n")
+        self.assertTrue(r.allowed("Applebot-Extended", "/")[0])
+        self.assertFalse(r.allowed("Applebot", "/")[0])
+
+    def test_google_fallback_to_googlebot(self):
+        r = Robots("User-agent: Googlebot\nDisallow: /x\nUser-agent: *\nDisallow: /y\n")
+        self.assertFalse(r.allowed("Googlebot-Image", "/x")[0])
+        self.assertTrue(r.allowed("Googlebot-Image", "/y")[0])
+
+    def test_percent_encoding_normalised(self):
+        r = Robots("User-agent: *\nDisallow: /a%7Eb\nDisallow: /c~d\n")
+        self.assertFalse(r.allowed("X", "/a~b")[0])
+        self.assertFalse(r.allowed("X", "/c%7Ed")[0])
+        r = Robots("User-agent: *\nDisallow: /a%2Fb\n")
+        self.assertTrue(r.allowed("X", "/a/b")[0])
+
+
+class FetchTests(unittest.TestCase):
+    def test_tls_error_hint_and_severity(self):
+        import ssl
+        from nseo_lib.core import describe_error, fetch_failed
+        msg = describe_error(ssl.SSLCertVerificationError("CERTIFICATE_VERIFY_FAILED"))
+        self.assertIn("--insecure", msg)
+        self.assertEqual(fetch_failed(msg)["code"], "tls-untrusted")
+        self.assertEqual(fetch_failed("URLError: refused")["severity"], "blocker")
+
+    def test_crawl_delay_spaces_requests(self):
+        import time
+        with tempfile.TemporaryDirectory() as d:
+            write(d, "index.html", "<html><body>" + "".join('<a href="/p%d.html">x</a>' % i for i in range(4)) + "</body></html>")
+            for i in range(4):
+                write(d, "p%d.html" % i, "<html><title>t%d</title></html>" % i)
+            srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(_Handler, directory=d))
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            try:
+                t = time.monotonic()
+                _, res = run_cli("crawl", "http://127.0.0.1:%d/" % srv.server_address[1],
+                                 "--max", "5", "--delay", "0.2", "--no-sitemap")
+                elapsed = time.monotonic() - t
+            finally:
+                srv.shutdown()
+        self.assertEqual(res["pages_crawled"], 5)
+        self.assertGreaterEqual(elapsed, 0.8)  # 5 requests, >=0.2s apart
+
+
 class SitemapTests(unittest.TestCase):
     def test_urlset_and_index(self):
         kind, e = parse_sitemap(b'<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" '

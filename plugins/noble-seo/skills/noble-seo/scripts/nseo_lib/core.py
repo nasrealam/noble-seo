@@ -1,6 +1,7 @@
 """Shared helpers: HTTP fetching, HTML parsing, findings, output. Stdlib only."""
 from __future__ import annotations
 
+import contextlib
 import gzip
 import json
 import re
@@ -119,6 +120,24 @@ def _decode_body(raw: bytes, encoding: str) -> bytes:
     return raw
 
 
+def describe_error(e: Exception) -> str:
+    """Error text for a failed request, with a hint for the common TLS-trust failure."""
+    msg = "%s: %s" % (type(e).__name__, e)
+    reason = getattr(e, "reason", e)
+    if isinstance(reason, ssl.SSLCertVerificationError) or "CERTIFICATE_VERIFY_FAILED" in msg:
+        msg += (" -- TLS certificate could not be verified. This is usually this machine's trust store "
+                "(proxy, antivirus or missing CA bundle), not the site. Use --insecure to proceed "
+                "(local checks only; findings are not trustworthy evidence about the site's certificate).")
+    return msg
+
+
+def fetch_failed(error: str) -> dict:
+    """Finding for a failed fetch. TLS-trust failures are about this machine, not the site."""
+    if "CERTIFICATE_VERIFY_FAILED" in (error or ""):
+        return finding("info", "tls-untrusted", error)
+    return finding("blocker", "fetch-failed", error)
+
+
 def fetch(url: str, ua: str | None = None, method: str = "GET", max_redirects: int = 10,
           max_bytes: int = 15_000_000, follow: bool = True, data: bytes | None = None,
           extra_headers: dict | None = None) -> Response:
@@ -142,20 +161,21 @@ def fetch(url: str, ua: str | None = None, method: str = "GET", max_redirects: i
             headers.update(extra_headers)
         req = urllib.request.Request(current, headers=headers, method=method, data=data)
         try:
-            r = opener.open(req, timeout=SETTINGS["timeout"])
-            status = r.status
-            hdrs = {k.lower(): v for k, v in r.headers.items()}
-            raw = r.read(max_bytes) if method != "HEAD" else b""
+            with contextlib.closing(opener.open(req, timeout=SETTINGS["timeout"])) as r:
+                status = r.status
+                hdrs = {k.lower(): v for k, v in r.headers.items()}
+                raw = r.read(max_bytes) if method != "HEAD" else b""
         except urllib.error.HTTPError as e:
-            status = e.code
-            hdrs = {k.lower(): v for k, v in (e.headers or {}).items()}
-            try:
-                raw = e.read(max_bytes) if method != "HEAD" else b""
-            except Exception:
-                raw = b""
+            with contextlib.closing(e):
+                status = e.code
+                hdrs = {k.lower(): v for k, v in (e.headers or {}).items()}
+                try:
+                    raw = e.read(max_bytes) if method != "HEAD" else b""
+                except Exception:
+                    raw = b""
         except Exception as e:  # DNS, TLS, timeout, refused...
             resp.final_url = current
-            resp.error = "%s: %s" % (type(e).__name__, e)
+            resp.error = describe_error(e)
             return resp
         if status == 429 and not getattr(resp, "_retried", False):
             resp._retried = True

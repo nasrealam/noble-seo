@@ -29,6 +29,19 @@ BOTS = [
 ]
 
 
+# Crawlers that fall back to another crawler's group when they have no group of their own
+# (Google: https://developers.google.com/search/docs/crawling-indexing/overview-google-crawlers).
+FALLBACK = {
+    "googlebot-image": "googlebot", "googlebot-news": "googlebot", "googlebot-video": "googlebot",
+    "storebot-google": "googlebot", "google-inspectiontool": "googlebot",
+}
+
+
+def _decode_path(s: str) -> str:
+    """Percent-decode, except %2F which must stay distinct from '/'."""
+    return urllib.parse.unquote(s.replace("%2F", "\x00").replace("%2f", "\x00")).replace("\x00", "%2F")
+
+
 class Robots:
     def __init__(self, text: str):
         self.groups: list = []  # [{"agents":[...], "rules":[(allow:bool, pattern)]}]
@@ -72,33 +85,28 @@ class Robots:
                 self.unknown.append({"line": lineno, "text": raw.strip()})
 
     def group_for(self, bot: str):
-        """Most specific matching group: longest user-agent token that prefixes the bot name."""
-        bot_l = bot.lower()
-        best, best_len = None, -1
-        star = None
-        merged_rules: list = []
-        for g in self.groups:
-            for a in g["agents"]:
-                if a == "*":
-                    star = star or {"agents": ["*"], "rules": []}
-                    star["rules"] = star["rules"] + g["rules"]
-                elif bot_l.startswith(a) and len(a) > best_len:
-                    best, best_len = a, len(a)
-        if best is not None:
-            for g in self.groups:
-                if best in g["agents"]:
-                    merged_rules += g["rules"]
-            return best, merged_rules
-        if star:
-            return "*", star["rules"]
+        """Group for a crawler: exact product-token match (case-insensitive), then documented
+        fallbacks (e.g. Googlebot-Image -> Googlebot), then '*'. Same-token groups are merged."""
+        token = bot.lower()
+        tokens = [token]
+        while token in FALLBACK:
+            token = FALLBACK[token]
+            tokens.append(token)
+        for t in tokens:
+            rules = [r for g in self.groups if t in g["agents"] for r in g["rules"]]
+            if any(t in g["agents"] for g in self.groups):
+                return t, rules
+        star = [r for g in self.groups if "*" in g["agents"] for r in g["rules"]]
+        if any("*" in g["agents"] for g in self.groups):
+            return "*", star
         return None, []
 
     @staticmethod
     def _match(pattern: str, path: str) -> bool:
         anchored = pattern.endswith("$")
         body = pattern[:-1] if anchored else pattern  # only a trailing $ is an anchor
-        regex = "".join(".*" if ch == "*" else re.escape(ch) for ch in body)
-        return re.match(regex + ("$" if anchored else ""), path) is not None
+        regex = "".join(".*" if ch == "*" else re.escape(ch) for ch in _decode_path(body))
+        return re.match(regex + ("$" if anchored else ""), _decode_path(path)) is not None
 
     def allowed(self, bot: str, path: str):
         agent, rules = self.group_for(bot)
