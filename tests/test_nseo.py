@@ -405,5 +405,317 @@ class HreflangCodeTests(unittest.TestCase):
             self.assertTrue(bad(wrong), wrong)
 
 
+class _Routes(http.server.BaseHTTPRequestHandler):
+    """Tiny scriptable server. ROUTES maps path -> (status, headers, body) or a callable."""
+    ROUTES: dict = {}
+    POSTS: list = []
+
+    def log_message(self, *a):
+        pass
+
+    def _send(self, status, headers, body):
+        self.send_response(status)
+        for k, v in headers.items():
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def do_GET(self):
+        route = self.ROUTES.get(self.path)
+        if route is None:
+            return self._send(404, {"Content-Type": "text/plain"}, b"nope")
+        status, headers, body = route
+        self._send(status, headers, body if isinstance(body, bytes) else body.encode())
+
+    do_HEAD = do_GET
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        type(self).POSTS.append(json.loads(self.rfile.read(n) or b"{}"))
+        self._send(200, {"Content-Type": "text/plain"}, b"ok")
+
+
+@contextlib.contextmanager
+def serve(routes):
+    handler = type("H", (_Routes,), {"ROUTES": routes, "POSTS": []})
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+    try:
+        yield "http://127.0.0.1:%d" % srv.server_address[1], handler
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+HTML = {"Content-Type": "text/html; charset=utf-8"}
+
+
+class HeadersTests(unittest.TestCase):
+    def test_clean_page_over_http_is_not_https(self):
+        routes = {"/ok": (200, dict(HTML, **{"Cache-Control": "max-age=60"}), "<html>hi</html>")}
+        with serve(routes) as (base, _):
+            _, res = run_cli("headers", base + "/ok")
+        c = codes(res)
+        self.assertIn("not-https", c)
+        self.assertNotIn("x-robots-noindex", c)
+        self.assertNotIn("no-cache-control", c)
+        self.assertNotIn("http-error", c)
+
+    def test_x_robots_noindex_and_missing_cache_control(self):
+        routes = {"/n": (200, dict(HTML, **{"X-Robots-Tag": "googlebot: noindex"}), "<html></html>")}
+        with serve(routes) as (base, _):
+            _, res = run_cli("headers", base + "/n")
+        self.assertIn("x-robots-noindex", codes(res))
+        self.assertIn("no-cache-control", codes(res))
+        self.assertEqual(res["summary"]["blocker"], 1)
+
+    def test_404_is_blocker(self):
+        with serve({}) as (base, _):
+            rc, res = run_cli("headers", base + "/missing")
+        self.assertIn("http-error", codes(res))
+
+    def test_redirect_chain_and_no_charset(self):
+        routes = {"/a": (301, {"Location": "/b"}, ""), "/b": (302, {"Location": "/c"}, ""),
+                  "/c": (200, {"Content-Type": "text/html"}, "<html></html>")}
+        with serve(routes) as (base, _):
+            _, res = run_cli("headers", base + "/a")
+        c = codes(res)
+        self.assertIn("redirect-chain", c)
+        self.assertIn("no-charset", c)
+        self.assertEqual(len(res["http"]["redirects"]), 2)
+
+    def test_large_html_without_compression(self):
+        routes = {"/big": (200, HTML, "<html>" + "x" * 3000 + "</html>")}
+        with serve(routes) as (base, _):
+            _, res = run_cli("headers", base + "/big")
+        self.assertIn("no-compression", codes(res))
+
+    def test_unreachable_host_reports_error(self):
+        _, res = run_cli("headers", "http://127.0.0.1:1/", "--timeout", "1")
+        self.assertIn("error", res)
+        self.assertIn("fetch-failed", codes(res))
+
+
+class _FakeResponse:
+    def __init__(self, status=200, body=b"", ctype="application/json", location=None, error=None):
+        self.status, self.body, self.error = status, body, error
+        self.headers = {}
+        if ctype:
+            self.headers["content-type"] = ctype
+        if location:
+            self.headers["location"] = location
+
+
+class DeeplinksTests(unittest.TestCase):
+    TEAM_APP = "ABCDE12345.com.example.app"
+    FP = ":".join(["AB"] * 32)
+
+    def run_with(self, files, *extra):
+        from nseo_lib import apps
+        def fake(url, **kw):
+            for suffix, resp in files.items():
+                if url.endswith(suffix):
+                    return resp
+            return _FakeResponse(status=404, ctype="text/plain")
+        orig = apps.fetch
+        apps.fetch = fake
+        try:
+            return run_cli("deeplinks", "example.com", *extra)[1]
+        finally:
+            apps.fetch = orig
+
+    def aasa(self, **details):
+        d = {"applinks": {"details": [dict({"appIDs": [self.TEAM_APP], "components": [{"/": "/a/*"}]}, **details)]}}
+        return _FakeResponse(body=json.dumps(d).encode())
+
+    def links(self, pkg="com.example.app", fps=None, rel=None):
+        st = [{"relation": rel or ["delegate_permission/common.handle_all_urls"],
+               "target": {"namespace": "android_app", "package_name": pkg,
+                          "sha256_cert_fingerprints": fps if fps is not None else [self.FP]}}]
+        return _FakeResponse(body=json.dumps(st).encode())
+
+    def test_valid_files_have_no_blockers(self):
+        res = self.run_with({"apple-app-site-association": self.aasa(), "assetlinks.json": self.links()},
+                            "--app-id", self.TEAM_APP, "--package", "com.example.app", "--fingerprint", self.FP.lower())
+        self.assertEqual(res["summary"]["blocker"], 0, res["findings"])
+        self.assertEqual(res["summary"]["high"], 0, res["findings"])
+        self.assertEqual(res["ios"]["app_ids"], [self.TEAM_APP])
+        self.assertIn("com.example.app", res["android"]["packages"])
+
+    def test_missing_files_are_blockers(self):
+        res = self.run_with({})
+        self.assertEqual(codes(res), {"aasa-status", "assetlinks-status"})
+
+    def test_redirect_is_blocker(self):
+        res = self.run_with({"apple-app-site-association": _FakeResponse(status=301, location="https://www.example.com/x"),
+                             "assetlinks.json": self.links()})
+        self.assertIn("aasa-redirect", codes(res))
+
+    def test_bad_ids_legacy_paths_and_wrong_expected_values(self):
+        legacy = {"applinks": {"details": [{"appID": "bad.id", "paths": ["/a"]}]}}
+        res = self.run_with({"apple-app-site-association": _FakeResponse(body=json.dumps(legacy).encode()),
+                             "assetlinks.json": self.links(fps=["aa:bb"], rel=["other"])},
+                            "--app-id", self.TEAM_APP, "--package", "com.other", "--fingerprint", self.FP)
+        c = codes(res)
+        for expected in ("aasa-bad-appid", "aasa-legacy-paths", "aasa-appid-missing", "assetlinks-bad-fingerprint",
+                         "assetlinks-relation", "assetlinks-package-missing", "assetlinks-fingerprint-missing"):
+            self.assertIn(expected, c)
+
+    def test_invalid_json_and_wrong_shape(self):
+        res = self.run_with({"apple-app-site-association": _FakeResponse(body=b"{nope"),
+                             "assetlinks.json": _FakeResponse(body=b'{"a": 1}', ctype="text/plain")})
+        c = codes(res)
+        self.assertIn("aasa-invalid-json", c)
+        self.assertIn("assetlinks-content-type", c)
+        self.assertIn("assetlinks-not-list", c)
+
+    def test_aasa_without_applinks(self):
+        res = self.run_with({"apple-app-site-association": _FakeResponse(body=b"{}"), "assetlinks.json": self.links()})
+        self.assertIn("aasa-no-applinks", codes(res))
+
+
+class LlmsTests(unittest.TestCase):
+    GOOD_TXT = "# Project\n\n> One-line summary.\n\n## Docs\n\n- [Guide](/guide)\n- [Gone](/gone)\n"
+    TXT = {"Content-Type": "text/plain; charset=utf-8"}
+
+    def test_good_file_and_broken_link_check(self):
+        routes = {"/llms.txt": (200, self.TXT, self.GOOD_TXT), "/guide": (200, HTML, "<html></html>"),
+                  "/llms-full.txt": (200, self.TXT, "full")}
+        with serve(routes) as (base, _):
+            _, res = run_cli("llms", base, "--check", "5")
+        c = codes(res)
+        self.assertEqual(res["llms_txt"]["h1"], "# Project")
+        self.assertEqual(res["llms_txt"]["sections"], ["Docs"])
+        self.assertEqual(res["llms_txt"]["links"], 2)
+        self.assertEqual(res["llms_full_txt"]["status"], 200)
+        self.assertEqual(c, {"llms-broken-links"})
+        self.assertTrue(res["findings"][0]["evidence"][0][0].endswith("/gone"))
+
+    def test_structure_problems(self):
+        routes = {"/llms.txt": (200, self.TXT, "Just some text with no structure\n")}
+        with serve(routes) as (base, _):
+            _, res = run_cli("llms", base)
+        self.assertEqual(codes(res), {"llms-no-h1", "llms-no-summary", "llms-no-links"})
+
+    def test_missing_is_info_only(self):
+        with serve({}) as (base, _):
+            _, res = run_cli("llms", base)
+        self.assertEqual(codes(res), {"llms-missing"})
+        self.assertEqual(res["findings"][0]["severity"], "info")
+
+    def test_html_fallback_route(self):
+        routes = {"/llms.txt": (200, HTML, "<html>app shell</html>")}
+        with serve(routes) as (base, _):
+            _, res = run_cli("llms", base)
+        self.assertEqual(codes(res), {"llms-is-html"})
+
+
+class IndexNowTests(unittest.TestCase):
+    KEY = "0123456789abcdef0123456789abcdef"
+
+    def test_keygen(self):
+        _, res = run_cli("indexnow", "--keygen")
+        self.assertRegex(res["key"], r"^[0-9a-f]{32}$")
+        self.assertIn(res["key"] + ".txt", res["next"])
+
+    def test_requires_host_key_and_urls(self):
+        rc, res = run_cli("indexnow", "--host", "example.com")
+        self.assertEqual(rc, 1)
+        self.assertIn("error", res)
+
+    def test_dry_run_with_valid_key_file(self):
+        with serve({"/%s.txt" % self.KEY: (200, {"Content-Type": "text/plain"}, self.KEY + "\n")}) as (base, h):
+            host = base.replace("http://", "")
+            _, res = run_cli("indexnow", "--host", host, "--key", self.KEY, "--key-location",
+                             "%s/%s.txt" % (base, self.KEY), "http://%s/a" % host, "http://%s/a" % host)
+            self.assertEqual(h.POSTS, [])
+        self.assertFalse(res["sent"])
+        self.assertIn("Dry run", res["note"])
+        self.assertEqual(res["payload"]["urlList"], ["http://%s/a" % host])  # de-duplicated
+        self.assertEqual(res["payload"]["keyLocation"], "%s/%s.txt" % (base, self.KEY))
+        self.assertEqual(res["summary"]["blocker"], 0)
+
+    def test_host_mismatch_and_bad_key_file_block_send(self):
+        with serve({"/%s.txt" % self.KEY: (200, {"Content-Type": "text/plain"}, "wrong")}) as (base, h):
+            host = base.replace("http://", "")
+            _, res = run_cli("indexnow", "--host", host, "--key", self.KEY, "--key-location",
+                             "%s/%s.txt" % (base, self.KEY), "--send", "https://other.example/x")
+            self.assertEqual(h.POSTS, [])
+        self.assertTrue({"indexnow-host-mismatch", "indexnow-key-file"} <= codes(res))
+        self.assertFalse(res["sent"])
+        self.assertIn("Not sent", res["error"])
+
+    def test_send_posts_payload(self):
+        from nseo_lib import misc
+        with serve({"/%s.txt" % self.KEY: (200, {"Content-Type": "text/plain"}, self.KEY)}) as (base, h):
+            host = base.replace("http://", "")
+            orig = misc.INDEXNOW_ENDPOINT
+            misc.INDEXNOW_ENDPOINT = base + "/indexnow"
+            try:
+                _, res = run_cli("indexnow", "--host", host, "--key", self.KEY, "--key-location",
+                                 "%s/%s.txt" % (base, self.KEY), "--send", "http://%s/new" % host)
+            finally:
+                misc.INDEXNOW_ENDPOINT = orig
+            posts = list(h.POSTS)
+        self.assertTrue(res["sent"])
+        self.assertEqual(res["status"], 200)
+        self.assertEqual(posts[0]["urlList"], ["http://%s/new" % host])
+        self.assertEqual(posts[0]["key"], self.KEY)
+
+
+class DiffTests(unittest.TestCase):
+    def diff(self, before, after):
+        with tempfile.TemporaryDirectory() as d:
+            a = write(d, "a.json", json.dumps(before))
+            b = write(d, "b.json", json.dumps(after))
+            return run_cli("diff", a, b)[1]
+
+    @staticmethod
+    def page(url, **kw):
+        base = {"url": url, "status": 200, "indexable": True, "canonical": url, "title": "T", "description": "D",
+                "h1": "H", "findings": []}
+        base.update(kw)
+        return base
+
+    def test_no_changes(self):
+        crawl = {"pages": [self.page("https://e.com/a")], "summary": {"high": 0}}
+        res = self.diff(crawl, crawl)
+        self.assertEqual(res["changes"], [])
+        self.assertEqual(res["findings"], [])
+
+    def test_regressions_new_removed_and_issue_changes(self):
+        before = {"pages": [self.page("https://e.com/a"), self.page("https://e.com/b", findings=["title-long"]),
+                            self.page("https://e.com/gone"), self.page("https://e.com/c")],
+                  "summary": {"high": 1}}
+        after = {"pages": [self.page("https://e.com/a", indexable=False),
+                           self.page("https://e.com/b", findings=["canonical-missing"], title="New"),
+                           self.page("https://e.com/c", status=500),
+                           self.page("https://e.com/new")],
+                 "summary": {"high": 3}}
+        res = self.diff(before, after)
+        by = {(c["url"], c["change"]): c for c in res["changes"]}
+        self.assertEqual(by[("https://e.com/a", "indexable")]["after"], False)
+        self.assertEqual(by[("https://e.com/b", "title")]["after"], "New")
+        self.assertEqual(by[("https://e.com/b", "new issues")]["after"], ["canonical-missing"])
+        self.assertEqual(by[("https://e.com/b", "fixed issues")]["before"], ["title-long"])
+        self.assertIn(("https://e.com/new", "new page"), by)
+        self.assertIn(("https://e.com/gone", "not found in new crawl"), by)
+        self.assertEqual(res["summary_before"], {"high": 1})
+        self.assertEqual(res["summary_after"], {"high": 3})
+        regression = res["findings"][0]
+        self.assertEqual(regression["code"], "regression")
+        self.assertEqual(regression["severity"], "blocker")
+        self.assertEqual(len(regression["evidence"]), 2)  # /a became noindex, /c became 500
+
+    def test_improvement_is_not_a_regression(self):
+        before = {"pages": [self.page("https://e.com/a", indexable=False, status=404)]}
+        after = {"pages": [self.page("https://e.com/a")]}
+        res = self.diff(before, after)
+        self.assertEqual(res["findings"], [])
+        self.assertTrue(any(c["change"] == "status" for c in res["changes"]))
+
+
 if __name__ == "__main__":
     unittest.main()
