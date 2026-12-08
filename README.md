@@ -15,12 +15,6 @@ hacked-site cleanup** — and keeps the classic audit, schema, content and AI-se
 
 ## Install
 
-This repository is **private**. You need read access to `nasrealam/noble-seo` (ask the owner to
-add you as a collaborator) and git credentials on your machine that can clone it: `gh auth login`,
-an SSH key, or a credential helper. Claude Code uses your existing git setup to fetch private
-marketplaces; for background auto-updates it may also need a `GITHUB_TOKEN` environment variable
-(confirm in the [Claude Code plugin docs](https://code.claude.com/docs/en/plugin-marketplaces)).
-
 In Claude Code:
 
 ```
@@ -34,10 +28,6 @@ Or from a terminal:
 claude plugin marketplace add nasrealam/noble-seo
 claude plugin install noble-seo@noble-seo
 ```
-
-If the shorthand fails with an authentication error, use the full URL for the protocol you have
-set up, for example `git@github.com:nasrealam/noble-seo.git` (SSH) or
-`https://github.com/nasrealam/noble-seo.git` (HTTPS).
 
 Then open a project and say **"improve my SEO"**, **"audit https://example.com"**, or run a skill
 directly, e.g. `/noble-seo:seo-code`.
@@ -132,7 +122,7 @@ projects; `noble-seo` was built to cover what we found missing.
 SEO advice goes stale fast. Skills cite the official doc for anything that changes (limits,
 policies, rich-result support), say "confirm in <doc>" where we couldn't verify, and avoid
 retired advice (FID, sitemap ping, Firebase Dynamic Links, Indexing API for ordinary pages,
-FAQ rich results). Found something out of date? Open an issue on the repository (collaborators only while it is private).
+FAQ rich results). Found something out of date? Please open an issue.
 
 ## Development
 
@@ -146,5 +136,4 @@ CI runs both on Windows, macOS and Linux with Python 3.10 and 3.13. See
 
 ## License
 
-[MIT](LICENSE). The repository is currently private; the license applies to anyone who has been
-given a copy.
+[MIT](LICENSE)
