@@ -11,17 +11,46 @@ from .core import (Response, fetch, fetch_failed, finding, is_html, jsonld_types
 HREFLANG_RE = re.compile(r"^(x-default|[a-z]{2,3}(-[a-z]{4})?(-(?!uk$)[a-z]{2})?)$", re.I)  # no UN M.49 (es-419); UK -> GB
 
 
-def robots_directives(values: list) -> set:
+def robots_directives(values: list, bots: tuple = ("googlebot",)) -> set:
+    """Directives that apply to `bots` (Google by default).
+
+    In X-Robots-Tag a "name: directive" prefix scopes that directive, and the unprefixed ones that
+    follow it in the same value, to one crawler: "bingbot: noindex" says nothing about Google."""
     out = set()
     for v in values:
+        scope = None  # None = applies to every crawler
         for part in v.split(","):
             part = part.strip().lower()
             if ":" in part and not part.startswith(("max-", "unavailable_after")):
-                # "googlebot: noindex" style in X-Robots-Tag
-                part = part.split(":", 1)[1].strip()
-            if part:
+                scope, part = [x.strip() for x in part.split(":", 1)]
+            if part and (scope is None or scope in bots):
                 out.add(part)
     return out
+
+
+LINK_CANONICAL_RE = re.compile(r'''<([^>]+)>\s*;[^,]*\brel\s*=\s*["']?canonical\b''', re.I)
+
+
+def header_canonical(headers: dict):
+    """URL from an HTTP `Link: <url>; rel="canonical"` header, if any."""
+    m = LINK_CANONICAL_RE.search(headers.get("link", "") or "")
+    return m.group(1).strip() if m else None
+
+
+BUNDLE_RE = re.compile(r"/(?:assets|_next|_nuxt|_app|static/js|build)/|"
+                       r"(?:^|/)(?:main|app|index|bundle|runtime|vendor|chunk)(?:[.-][\w.-]*)?\.m?js", re.I)
+
+
+def _is_app_bundle(script: dict, page_url: str | None) -> bool:
+    """True for a first-party script that looks like a JS-app bundle (not analytics or a small
+    helper script), so a near-empty page that loads it is probably rendered in the browser."""
+    src = script.get("src")
+    if not src:
+        return False
+    host = urllib.parse.urlsplit(src).netloc
+    if host and page_url and host != urllib.parse.urlsplit(page_url).netloc:
+        return False  # third-party: analytics, widgets, CDNs
+    return script.get("type") == "module" or bool(BUNDLE_RE.search(src))
 
 
 def analyze_html(html: str, url: str | None = None, headers: dict | None = None,
@@ -69,11 +98,13 @@ def analyze_html(html: str, url: str | None = None, headers: dict | None = None,
 
     # --- canonical
     canon_links = p.link_rel("canonical")
+    canon_header = header_canonical(headers)
     canonical = None
-    if not canon_links:
+    if not canon_links and not canon_header:
         F.append(finding("medium", "canonical-missing", "No rel=canonical."))
     else:
-        hrefs = sorted({l.get("href", "") for l in canon_links})
+        # The HTML tag wins when both exist; a Link header alone is a valid canonical.
+        hrefs = sorted({l.get("href", "") for l in canon_links}) or [canon_header]
         if len(hrefs) > 1:
             F.append(finding("high", "canonical-multiple", "Conflicting canonicals; Google may ignore all.", hrefs))
         raw = hrefs[0]
@@ -90,9 +121,14 @@ def analyze_html(html: str, url: str | None = None, headers: dict | None = None,
                 F.append(finding("info", "canonical-other", "Canonical points to a different URL.", canonical))
             if is_https and canonical.startswith("http://"):
                 F.append(finding("high", "canonical-http", "HTTPS page canonicalises to http://.", canonical))
-    header_link = headers.get("link", "")
-    if 'rel="canonical"' in header_link and canon_links:
-        F.append(finding("low", "canonical-header-and-html", "Canonical set in both Link header and HTML; make sure they agree."))
+    if canon_header and canon_links:
+        from_header = normalize_url(canon_header, url) if url else canon_header
+        if from_header != canonical:
+            F.append(finding("high", "canonical-header-conflict",
+                             "Link header and HTML canonical disagree; Google may ignore both.",
+                             {"header": from_header, "html": canonical}))
+        else:
+            F.append(finding("info", "canonical-header-and-html", "Canonical set in both Link header and HTML (they agree)."))
 
     # --- headings, lang, viewport
     if not p.h1:
@@ -162,8 +198,7 @@ def analyze_html(html: str, url: str | None = None, headers: dict | None = None,
     # --- content / links
     text = p.visible_text()
     words = len(text.split())
-    js_app = any(s.get("src") and (s.get("type") == "module" or "/assets/" in s["src"] or ".js" in s["src"])
-                 for s in p.scripts)
+    js_app = any(_is_app_bundle(s, url) for s in p.scripts)
     if words < 50 and indexable and js_app:
         F.append(finding("high", "content-js-only", "Only ~%d visible words in the server HTML and the page loads a "
                          "JavaScript app: crawlers that don't run JS, link previews and most AI crawlers see an almost "

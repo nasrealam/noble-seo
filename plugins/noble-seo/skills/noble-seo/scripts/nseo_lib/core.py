@@ -33,6 +33,13 @@ UAS = {
 
 SEVERITIES = ["blocker", "high", "medium", "low", "info"]
 
+
+def worst_at_or_above(result: dict, threshold: str) -> bool:
+    """True if any finding is at least as severe as `threshold`."""
+    limit = SEVERITIES.index(threshold)
+    return any(SEVERITIES.index(f.get("severity", "info")) <= limit
+               for f in result.get("findings") or [] if isinstance(f, dict))
+
 SETTINGS = {"timeout": 20.0, "insecure": False}
 
 
@@ -105,16 +112,30 @@ class Response:
         }
 
 
-def _decode_body(raw: bytes, encoding: str) -> bytes:
+def _headers(msg) -> dict:
+    """Lower-cased header dict; repeated headers are joined with ', ' instead of dropped."""
+    out: dict = {}
+    for k, v in (msg.items() if msg else []):
+        k = k.lower()
+        out[k] = out[k] + ", " + v if k in out else v
+    return out
+
+
+def _inflate(raw: bytes, wbits: int, limit: int) -> bytes:
+    """Decompress at most `limit` bytes, so a tiny compressed body can't expand without bound."""
+    return zlib.decompressobj(wbits).decompress(raw, limit)
+
+
+def _decode_body(raw: bytes, encoding: str, limit: int = 15_000_000) -> bytes:
     encoding = (encoding or "").lower()
     try:
         if encoding == "gzip" or raw[:2] == b"\x1f\x8b":
-            return gzip.decompress(raw)
+            return _inflate(raw, 16 + zlib.MAX_WBITS, limit)
         if encoding == "deflate":
             try:
-                return zlib.decompress(raw)
+                return _inflate(raw, zlib.MAX_WBITS, limit)
             except zlib.error:
-                return zlib.decompress(raw, -zlib.MAX_WBITS)
+                return _inflate(raw, -zlib.MAX_WBITS, limit)
     except (OSError, zlib.error):
         return raw
     return raw
@@ -131,11 +152,12 @@ def describe_error(e: Exception) -> str:
     return msg
 
 
-def fetch_failed(error: str) -> dict:
+def fetch_failed(error, severity: str = "blocker", prefix: str = "") -> dict:
     """Finding for a failed fetch. TLS-trust failures are about this machine, not the site."""
-    if "CERTIFICATE_VERIFY_FAILED" in (error or ""):
+    error = str(error)
+    if "CERTIFICATE_VERIFY_FAILED" in error:
         return finding("info", "tls-untrusted", error)
-    return finding("blocker", "fetch-failed", error)
+    return finding(severity, "fetch-failed", prefix + error)
 
 
 def fetch(url: str, ua: str | None = None, method: str = "GET", max_redirects: int = 10,
@@ -163,12 +185,12 @@ def fetch(url: str, ua: str | None = None, method: str = "GET", max_redirects: i
         try:
             with contextlib.closing(opener.open(req, timeout=SETTINGS["timeout"])) as r:
                 status = r.status
-                hdrs = {k.lower(): v for k, v in r.headers.items()}
+                hdrs = _headers(r.headers)
                 raw = r.read(max_bytes) if method != "HEAD" else b""
         except urllib.error.HTTPError as e:
             with contextlib.closing(e):
                 status = e.code
-                hdrs = {k.lower(): v for k, v in (e.headers or {}).items()}
+                hdrs = _headers(e.headers)
                 try:
                     raw = e.read(max_bytes) if method != "HEAD" else b""
                 except Exception:
@@ -194,7 +216,7 @@ def fetch(url: str, ua: str | None = None, method: str = "GET", max_redirects: i
         resp.final_url = current
         resp.status = status
         resp.headers = hdrs
-        resp.body = _decode_body(raw, hdrs.get("content-encoding", ""))
+        resp.body = _decode_body(raw, hdrs.get("content-encoding", ""), max_bytes)
         return resp
     resp.final_url = current
     resp.error = "TooManyRedirects: more than %d hops" % max_redirects
@@ -456,7 +478,10 @@ def to_markdown(result: dict) -> str:
         lines.append("")
         for k, v in scalars.items():
             lines.append("- **%s:** %s" % (k, _cell(v)))
-    for k, v in result.items():
+    first = [k for k in ("summary", "findings") if k in result]
+    ordered = first + [k for k in result if k not in first]
+    for k in ordered:
+        v = result[k]
         if isinstance(v, dict):
             lines += ["", "## %s" % k, ""]
             if all(not isinstance(x, (dict, list)) for x in v.values()):

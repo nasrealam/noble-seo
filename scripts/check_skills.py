@@ -59,7 +59,7 @@ def main():
         elif len(desc) > 1024:
             errors.append("%s: description is %d chars (max 1024)" % (name, len(desc)))
         lines = text.count("\n")
-        if lines > 500:
+        if lines > 250:
             warnings.append("%s: SKILL.md is %d lines; consider moving detail to references/" % (name, lines))
         for link in re.findall(r"\]\(((?:references|\.\./)[^)#\s]+)", text):
             if not os.path.exists(os.path.normpath(os.path.join(skills_dir, name, link))):

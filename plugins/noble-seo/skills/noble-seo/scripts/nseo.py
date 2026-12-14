@@ -26,7 +26,10 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument("--format", choices=["json", "md"], default="json", help="output format (default json)")
     common.add_argument("--timeout", type=float, default=20.0, help="per-request timeout in seconds")
     common.add_argument("--insecure", action="store_true", help="skip TLS verification (local dev only)")
-    common.add_argument("--out", help="also write the JSON result to this file")
+    common.add_argument("--out", help="also write the JSON result to this file (folders are created)")
+    common.add_argument("--fail-on", choices=core.SEVERITIES, metavar="SEVERITY",
+                        help="exit with code 2 if any finding is this severe or worse "
+                             "(blocker, high, medium, low, info); for CI and pre-deploy checks")
 
     p = argparse.ArgumentParser(prog="nseo", description="noble-seo helper (v%s)" % core.VERSION)
     p.add_argument("--version", action="version", version=core.VERSION)
@@ -130,10 +133,19 @@ def main(argv=None) -> int:
         result = {"command": args.cmd, "error": "%s: %s" % (type(e).__name__, e)}
     if args.out:
         import json
-        with open(args.out, "w", encoding="utf-8") as fh:
-            json.dump(result, fh, indent=2, ensure_ascii=False, default=str)
+        try:
+            folder = os.path.dirname(os.path.abspath(args.out))
+            os.makedirs(folder, exist_ok=True)
+            with open(args.out, "w", encoding="utf-8") as fh:
+                json.dump(result, fh, indent=2, ensure_ascii=False, default=str)
+        except OSError as e:  # never lose a finished run because the copy couldn't be saved
+            result["out_error"] = "Could not write %s: %s" % (args.out, e)
     core.emit(result, args.format)
-    return 1 if result.get("error") and not result.get("findings") else 0
+    if result.get("error") and not result.get("findings"):
+        return 1
+    if args.fail_on and core.worst_at_or_above(result, args.fail_on):
+        return 2
+    return 0
 
 
 if __name__ == "__main__":

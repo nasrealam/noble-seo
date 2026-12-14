@@ -89,6 +89,7 @@ def cmd_abtest(args) -> dict:
     change = _parse_date(args.change_date)
     metric = args.metric or "clicks"
     daily: dict = {}
+    seen: dict = {}  # date -> groups that had at least one row
     with open(args.csv, newline="", encoding="utf-8-sig") as fh:
         rd = csv.DictReader(fh)
         need = {"date", "group", metric}
@@ -105,12 +106,22 @@ def cmd_abtest(args) -> dict:
             except ValueError:
                 continue
             daily.setdefault(d, {"test": 0.0, "control": 0.0})[g] += v
+            seen.setdefault(d, set()).add(g)
     days = sorted(daily)
     pre = [d for d in days if d < change]
     post = [d for d in days if d >= change]
     F = []
     if len(pre) < 7 or len(post) < 7:
         return {"command": "abtest", "error": "Need at least 7 days before and after the change date (have %d/%d)." % (len(pre), len(post))}
+    for g in ("test", "control"):
+        gaps = [d.isoformat() for d in days if g not in seen[d]]
+        if len(gaps) == len(days):
+            return {"command": "abtest", "error": "No rows for the %s group; label rows test or control in the group column." % g}
+        if gaps:
+            F.append(finding("medium", "days-missing-group",
+                             "%d days have no rows for the %s group and were counted as zero. Search Console "
+                             "omits zero-click rows, so this can be real - but check the export isn't truncated." % (len(gaps), g),
+                             gaps[:10]))
     if len(pre) < 28:
         F.append(finding("medium", "short-pre-period", "Only %d pre-period days; 4-8 weeks gives a more reliable baseline." % len(pre)))
     if len(post) < 14:

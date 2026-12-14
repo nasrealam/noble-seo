@@ -20,6 +20,10 @@ add `--format md` for a markdown table. Findings carry `severity` (`blocker | hi
 low | info`), `code`, `message`, `evidence`. Run `nseo --help` or `nseo <command> --help` for
 options.
 
+Two options work on every command: `--out <file>` also saves the JSON (folders are created), and
+`--fail-on <severity>` exits with code 2 when any finding is that severe or worse - use it for
+CI or pre-deploy gates, e.g. `nseo page <url> --fail-on blocker`.
+
 ## Safety rules (apply to every skill)
 
 - Never commit, push, open PRs or issues, submit URLs to search engines (IndexNow, Search

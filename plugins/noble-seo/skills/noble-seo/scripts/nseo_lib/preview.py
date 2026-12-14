@@ -5,7 +5,7 @@ import re
 import struct
 import urllib.parse
 
-from .core import fetch, finding, sort_findings, count_findings, ensure_url, origin, parse_html
+from .core import fetch, fetch_failed, finding, sort_findings, count_findings, ensure_url, origin, parse_html
 
 
 def image_info(data: bytes) -> dict:
@@ -58,7 +58,7 @@ def cmd_preview(args) -> dict:
     r = fetch(url, ua="facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)")
     if r.error or r.status >= 400:
         return {"command": "preview", "url": url, "error": r.error or r.status,
-                "findings": [finding("blocker", "fetch-failed", "Preview scrapers can't load the page: %s" % (r.error or r.status))]}
+                "findings": [fetch_failed(r.error or r.status, "blocker", "Preview scrapers can't load the page: ")]}
     p = parse_html(r.text())
     tags = {}
     for m in p.metas:

@@ -8,7 +8,7 @@ import threading
 import time
 import urllib.parse
 
-from .core import fetch, finding, sort_findings, count_findings, ensure_url, is_html, normalize_url
+from .core import fetch, fetch_failed, finding, sort_findings, count_findings, ensure_url, is_html, normalize_url
 from .page import analyze_html
 from .robots import Robots, path_of
 from .sitemap import discover, load_all
@@ -25,7 +25,11 @@ def cmd_crawl(args) -> dict:
     # Follow a host-level redirect (apex -> www, http -> https) first; otherwise every link on the
     # final host would be treated as external and the crawl would stop after one page.
     first = fetch(start, ua=args.ua)
-    if not first.error and first.final_url:
+    if first.error:
+        # Nothing to crawl: say so plainly instead of reporting one "broken internal URL".
+        return {"command": "crawl", "start": start, "error": first.error, "pages_crawled": 0,
+                "findings": [fetch_failed(first.error)]}
+    if first.final_url:
         moved = normalize_url(first.final_url)
         if moved and urllib.parse.urlsplit(moved)[:2] != urllib.parse.urlsplit(start)[:2]:
             F.append(finding("info", "start-redirected", "Start URL redirects to another host/scheme; crawling that instead.",
@@ -41,7 +45,6 @@ def cmd_crawl(args) -> dict:
 
     pages: dict = {}
     inlinks = collections.defaultdict(set)
-    link_targets: dict = {}  # url -> status for non-crawled targets (external skipped)
     queue = collections.deque([start])
     seen = {start}
     depth = {start: 0}

@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 import urllib.parse
 
-from .core import fetch, finding, sort_findings, count_findings, ensure_url, origin
+from .core import fetch, fetch_failed, finding, sort_findings, count_findings, ensure_url, origin
 
 # Crawlers worth reporting on. Purpose notes help the GEO skill explain policy choices.
 BOTS = [
@@ -128,7 +128,7 @@ def cmd_robots(args) -> dict:
     F = []
     if r.error:
         return {"command": "robots", "url": url, "error": r.error,
-                "findings": [finding("high", "fetch-failed", r.error)]}
+                "findings": [fetch_failed(r.error, "high")]}
     if r.status == 404 or r.status == 410:
         F.append(finding("info", "robots-missing", "No robots.txt (everything is crawlable). Add one to list your sitemap."))
         text = ""

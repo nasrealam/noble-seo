@@ -110,6 +110,13 @@ python plugins/noble-seo/skills/noble-seo/scripts/nseo.py <command> [--format md
 
 Every finding has a severity (`blocker`, `high`, `medium`, `low`, `info`), a code, and evidence.
 
+Use it as a CI or pre-deploy gate with `--fail-on`: the command exits with code 2 when any finding
+is that severe or worse.
+
+```
+python plugins/noble-seo/skills/noble-seo/scripts/nseo.py page https://example.com --fail-on blocker
+```
+
 ## How it compares
 
 Based on the public READMEs of other Claude SEO skill repos as of November 2026. They're good

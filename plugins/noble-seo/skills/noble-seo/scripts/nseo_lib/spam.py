@@ -5,7 +5,7 @@ import os
 import re
 import urllib.parse
 
-from .core import fetch, finding, sort_findings, count_findings, ensure_url, parse_html
+from .core import fetch, fetch_failed, finding, sort_findings, count_findings, ensure_url, parse_html
 
 SPAM_TERMS = re.compile(
     r"\b(viagra|cialis|levitra|tramadol|xanax|phentermine|kamagra|online\s+casino|slot\s+gacor|"
@@ -43,7 +43,7 @@ def scan_url(url: str) -> dict:
     g = fetch(url, ua="googlebot")
     b = fetch(url, ua="browser")
     if g.error or b.error:
-        return {"findings": [finding("high", "fetch-failed", "Fetch failed: %s" % (g.error or b.error))]}
+        return {"findings": [fetch_failed(g.error or b.error, "high", "Fetch failed: ")]}
     pg, pb = parse_html(g.text()), parse_html(b.text())
     tg, tb = pg.visible_text(), pb.visible_text()
     wg, wb = _words(tg), _words(tb)

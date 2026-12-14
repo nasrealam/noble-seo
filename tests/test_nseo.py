@@ -717,5 +717,149 @@ class DiffTests(unittest.TestCase):
         self.assertTrue(any(c["change"] == "status" for c in res["changes"]))
 
 
+class GapFixTests(unittest.TestCase):
+    """Regression tests for gaps found in review."""
+
+    PAGE = ('<!doctype html><html lang="en"><head><title>A perfectly fine page title</title>'
+            '<meta name="viewport" content="x">{head}</head><body><h1>Hello</h1>{body}</body></html>')
+
+    def test_x_robots_tag_scoped_to_other_bot_is_not_noindex(self):
+        from nseo_lib.page import robots_directives
+        self.assertEqual(robots_directives(["bingbot: noindex"]), set())
+        self.assertEqual(robots_directives(["googlebot: noindex, nofollow"]), {"noindex", "nofollow"})
+        self.assertEqual(robots_directives(["noarchive, bingbot: noindex"]), {"noarchive"})
+        self.assertEqual(robots_directives(["max-snippet: 50, noindex"]), {"max-snippet: 50", "noindex"})
+        res = analyze_html(GOOD, url="https://example.com/widgets", headers={"x-robots-tag": "bingbot: noindex"})
+        self.assertTrue(res["indexable"])
+
+    def test_repeated_headers_are_joined(self):
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("X-Robots-Tag", "bingbot: nofollow")
+                self.send_header("X-Robots-Tag", "googlebot: noindex")
+                self.send_header("Content-Length", "13")
+                self.end_headers()
+                self.wfile.write(b"<html></html>")
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+        try:
+            _, res = run_cli("headers", "http://127.0.0.1:%d/" % srv.server_address[1])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        self.assertIn("x-robots-noindex", codes(res))
+
+    def test_link_header_canonical(self):
+        html = self.PAGE.format(head="", body="")
+        res = analyze_html(html, url="https://e.com/a", headers={"link": '<https://e.com/a>; rel="canonical"'})
+        self.assertEqual(res["canonical"], "https://e.com/a")
+        self.assertNotIn("canonical-missing", codes(res))
+        both = self.PAGE.format(head='<link rel="canonical" href="https://e.com/a">', body="")
+        res = analyze_html(both, url="https://e.com/a", headers={"link": "<https://e.com/b>; rel=canonical"})
+        self.assertIn("canonical-header-conflict", codes(res))
+        res = analyze_html(both, url="https://e.com/a", headers={"link": '</style.css>; rel="preload", <https://e.com/a>; rel="canonical"'})
+        self.assertNotIn("canonical-header-conflict", codes(res))
+
+    def test_js_only_needs_a_first_party_bundle(self):
+        def flagged(script):
+            return "content-js-only" in codes(analyze_html(self.PAGE.format(head=script, body=""), url="https://e.com/"))
+        self.assertFalse(flagged('<script src="https://www.googletagmanager.com/gtag/js?id=G-1"></script>'))
+        self.assertFalse(flagged('<script src="/js/menu.js"></script>'))
+        self.assertTrue(flagged('<script src="/static/js/main.3f2a.js"></script>'))
+        self.assertTrue(flagged('<script src="/main.js"></script>'))
+        self.assertTrue(flagged('<script type="module" src="/src/entry.ts"></script>'))
+
+    def test_out_creates_folders(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "seo", "audits", "today", "detect.json")
+            rc, res = run_cli("detect", d, "--out", out)
+            self.assertEqual(rc, 0)
+            self.assertNotIn("out_error", res)
+            with open(out, encoding="utf-8") as fh:
+                self.assertEqual(json.load(fh)["command"], "detect")
+
+    def test_fail_on_exit_code(self):
+        with tempfile.TemporaryDirectory() as d:
+            bad = write(d, "bad.html", '<html><head><meta name="robots" content="noindex"></head><body></body></html>')
+            self.assertEqual(run_cli("page", bad)[0], 0)
+            self.assertEqual(run_cli("page", bad, "--fail-on", "blocker")[0], 2)
+            good = write(d, "good.html", GOOD)
+            self.assertEqual(run_cli("page", good, "--base-url", "https://example.com/widgets", "--fail-on", "medium")[0], 0)
+            self.assertEqual(run_cli("page", good, "--base-url", "https://example.com/widgets", "--fail-on", "info")[0], 2)
+
+    def test_markdown_lists_findings_first(self):
+        from nseo_lib.core import to_markdown
+        md = to_markdown({"command": "x", "pages": [{"url": "u"}], "findings": [{"severity": "high", "code": "c"}],
+                          "summary": {"high": 1}})
+        self.assertLess(md.index("## summary"), md.index("## findings"))
+        self.assertLess(md.index("## findings"), md.index("## pages"))
+
+    def test_decompression_is_capped(self):
+        import gzip
+        from nseo_lib.core import _decode_body
+        bomb = gzip.compress(b"a" * 5_000_000)
+        self.assertEqual(len(_decode_body(bomb, "gzip", 1000)), 1000)
+        self.assertEqual(_decode_body(gzip.compress(b"hello"), "gzip"), b"hello")
+        self.assertEqual(_decode_body(zlib.compress(b"hello"), "deflate"), b"hello")
+        self.assertEqual(_decode_body(b"plain", ""), b"plain")
+
+    def test_crawl_unreachable_start(self):
+        rc, res = run_cli("crawl", "http://127.0.0.1:1/", "--timeout", "1")
+        self.assertEqual(res["pages_crawled"], 0)
+        self.assertIn("fetch-failed", codes(res))
+
+    def test_tls_failure_is_not_a_site_blocker(self):
+        from nseo_lib.core import fetch_failed
+        tls = "URLError: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed"
+        self.assertEqual(fetch_failed(tls, "high", "Fetch failed: ")["code"], "tls-untrusted")
+        f = fetch_failed(404, "blocker", "Preview scrapers can't load the page: ")
+        self.assertEqual((f["severity"], f["message"]), ("blocker", "Preview scrapers can't load the page: 404"))
+
+
+class AbtestGapTests(unittest.TestCase):
+    def run_csv(self, rows):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "t.csv")
+            with open(path, "w", newline="", encoding="utf-8") as fh:
+                w = csv.writer(fh)
+                w.writerow(["date", "page", "group", "clicks"])
+                w.writerows(rows)
+            return run_cli("abtest", path, "--change-date", "2026-02-01", "--iterations", "200")[1]
+
+    @staticmethod
+    def days(n=60):
+        start = dt.date(2026, 1, 1)
+        return [start + dt.timedelta(days=i) for i in range(n)]
+
+    def test_days_missing_a_group_are_reported(self):
+        rows = []
+        for i, d in enumerate(self.days()):
+            rows.append([d.isoformat(), "/t", "test", 100 + i % 7])
+            if i % 10:  # control has no rows every 10th day
+                rows.append([d.isoformat(), "/c", "control", 100 + i % 7])
+        res = self.run_csv(rows)
+        f = [x for x in res["findings"] if x["code"] == "days-missing-group"]
+        self.assertEqual(len(f), 1)
+        self.assertIn("6 days", f[0]["message"])
+        self.assertIn("control", f[0]["message"])
+
+    def test_missing_group_is_an_error(self):
+        rows = [[d.isoformat(), "/t", "test", 10] for d in self.days()]
+        res = self.run_csv(rows)
+        self.assertIn("No rows for the control group", res["error"])
+
+    def test_complete_data_has_no_gap_finding(self):
+        rows = []
+        for i, d in enumerate(self.days()):
+            rows.append([d.isoformat(), "/t", "test", 100 + i % 7])
+            rows.append([d.isoformat(), "/c", "control", 90 + i % 7])
+        self.assertNotIn("days-missing-group", codes(self.run_csv(rows)))
+
+
 if __name__ == "__main__":
     unittest.main()
