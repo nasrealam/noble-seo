@@ -37,7 +37,9 @@ python ".../nseo.py" spam-scan https://example.com/some/deep/page
 ```
 
    It fetches as Googlebot and as a browser and diffs them, scans for spam terms, hidden links,
-   suspicious scripts. Also test the **search-referrer** variant that many redirect hacks key on:
+   suspicious scripts. It also fetches with a Google referrer and reports `search-referrer-redirect`
+   when only search visitors are redirected. Repeat that test with a **mobile** UA, which some
+   hacks also key on:
 
 ```
 curl -s -o NUL -w "%{http_code} %{redirect_url}\n" -A "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36" -e "https://www.google.com/" https://example.com/

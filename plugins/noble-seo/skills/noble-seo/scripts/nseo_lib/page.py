@@ -5,23 +5,54 @@ import os
 import re
 import urllib.parse
 
-from .core import (Response, fetch, fetch_failed, finding, is_html, jsonld_types, normalize_url, parse_html,
-                   sort_findings, count_findings, ensure_url)
+import secrets
+
+from .core import (Response, fetch, fetch_failed, finding, is_html, is_local, jsonld_types, normalize_url,
+                   origin, parse_html, sort_findings, count_findings, ensure_url)
 
 HREFLANG_RE = re.compile(r"^(x-default|[a-z]{2,3}(-[a-z]{4})?(-(?!uk$)[a-z]{2})?)$", re.I)  # no UN M.49 (es-419); UK -> GB
 
 
-def robots_directives(values: list) -> set:
+def robots_directives(values: list, bots: tuple = ("googlebot",)) -> set:
+    """Directives that apply to `bots` (Google by default).
+
+    In X-Robots-Tag a "name: directive" prefix scopes that directive, and the unprefixed ones that
+    follow it in the same value, to one crawler: "bingbot: noindex" says nothing about Google."""
     out = set()
     for v in values:
+        scope = None  # None = applies to every crawler
         for part in v.split(","):
             part = part.strip().lower()
             if ":" in part and not part.startswith(("max-", "unavailable_after")):
-                # "googlebot: noindex" style in X-Robots-Tag
-                part = part.split(":", 1)[1].strip()
-            if part:
+                scope, part = [x.strip() for x in part.split(":", 1)]
+            if part and (scope is None or scope in bots):
                 out.add(part)
     return out
+
+
+LINK_CANONICAL_RE = re.compile(r'''<([^>]+)>\s*;[^,]*\brel\s*=\s*["']?canonical\b''', re.I)
+
+
+def header_canonical(headers: dict):
+    """URL from an HTTP `Link: <url>; rel="canonical"` header, if any."""
+    m = LINK_CANONICAL_RE.search(headers.get("link", "") or "")
+    return m.group(1).strip() if m else None
+
+
+BUNDLE_RE = re.compile(r"/(?:assets|_next|_nuxt|_app|static/js|build)/|"
+                       r"(?:^|/)(?:main|app|index|bundle|runtime|vendor|chunk)(?:[.-][\w.-]*)?\.m?js", re.I)
+
+
+def _is_app_bundle(script: dict, page_url: str | None) -> bool:
+    """True for a first-party script that looks like a JS-app bundle (not analytics or a small
+    helper script), so a near-empty page that loads it is probably rendered in the browser."""
+    src = script.get("src")
+    if not src:
+        return False
+    host = urllib.parse.urlsplit(src).netloc
+    if host and page_url and host != urllib.parse.urlsplit(page_url).netloc:
+        return False  # third-party: analytics, widgets, CDNs
+    return script.get("type") == "module" or bool(BUNDLE_RE.search(src))
 
 
 def analyze_html(html: str, url: str | None = None, headers: dict | None = None,
@@ -31,6 +62,7 @@ def analyze_html(html: str, url: str | None = None, headers: dict | None = None,
     p = parse_html(html)
     F = []
     is_https = bool(url and url.startswith("https://"))
+    local = is_local(url)  # a local build normally points its canonical, hreflang and og:url at production
 
     # --- title / description
     title = p.title
@@ -69,11 +101,13 @@ def analyze_html(html: str, url: str | None = None, headers: dict | None = None,
 
     # --- canonical
     canon_links = p.link_rel("canonical")
+    canon_header = header_canonical(headers)
     canonical = None
-    if not canon_links:
+    if not canon_links and not canon_header:
         F.append(finding("medium", "canonical-missing", "No rel=canonical."))
     else:
-        hrefs = sorted({l.get("href", "") for l in canon_links})
+        # The HTML tag wins when both exist; a Link header alone is a valid canonical.
+        hrefs = sorted({l.get("href", "") for l in canon_links}) or [canon_header]
         if len(hrefs) > 1:
             F.append(finding("high", "canonical-multiple", "Conflicting canonicals; Google may ignore all.", hrefs))
         raw = hrefs[0]
@@ -82,7 +116,13 @@ def analyze_html(html: str, url: str | None = None, headers: dict | None = None,
         canonical = normalize_url(raw, url) if url else raw
         if url and canonical:
             cu, uu = urllib.parse.urlsplit(canonical), urllib.parse.urlsplit(url)
-            if cu.netloc and cu.netloc != uu.netloc:
+            if cu.netloc and cu.netloc != uu.netloc and local and not is_local(canonical):
+                same = (cu.path or "/") == (uu.path or "/")
+                F.append(finding("info" if same else "medium", "canonical-production-host",
+                                 "Local build: canonical points at the production host%s." % (
+                                     " with the same path (expected)" if same else " but a DIFFERENT path than this page"),
+                                 canonical))
+            elif cu.netloc and cu.netloc != uu.netloc:
                 F.append(finding("high", "canonical-cross-host",
                                  "Canonical points to another host; this page will likely drop out of the index.",
                                  canonical))
@@ -90,9 +130,14 @@ def analyze_html(html: str, url: str | None = None, headers: dict | None = None,
                 F.append(finding("info", "canonical-other", "Canonical points to a different URL.", canonical))
             if is_https and canonical.startswith("http://"):
                 F.append(finding("high", "canonical-http", "HTTPS page canonicalises to http://.", canonical))
-    header_link = headers.get("link", "")
-    if 'rel="canonical"' in header_link and canon_links:
-        F.append(finding("low", "canonical-header-and-html", "Canonical set in both Link header and HTML; make sure they agree."))
+    if canon_header and canon_links:
+        from_header = normalize_url(canon_header, url) if url else canon_header
+        if from_header != canonical:
+            F.append(finding("high", "canonical-header-conflict",
+                             "Link header and HTML canonical disagree; Google may ignore both.",
+                             {"header": from_header, "html": canonical}))
+        else:
+            F.append(finding("info", "canonical-header-and-html", "Canonical set in both Link header and HTML (they agree)."))
 
     # --- headings, lang, viewport
     if not p.h1:
@@ -135,6 +180,9 @@ def analyze_html(html: str, url: str | None = None, headers: dict | None = None,
             F.append(finding("medium", "hreflang-invalid-code", "Invalid hreflang codes (use ISO 639-1 language, optional ISO 3166-1 region).", bad))
         if url:
             selfs = [h for h in hreflang if normalize_url(h["href"] or "", url) in (normalize_url(url), canonical)]
+            if local and not selfs:  # production hrefs on a local build: compare paths only
+                here = urllib.parse.urlsplit(url).path or "/"
+                selfs = [h for h in hreflang if (urllib.parse.urlsplit(h["href"] or "").path or "/") == here]
             if not selfs:
                 F.append(finding("medium", "hreflang-no-self", "hreflang set has no self-referencing entry."))
         if not any((h["hreflang"] or "").lower() == "x-default" for h in hreflang):
@@ -162,8 +210,7 @@ def analyze_html(html: str, url: str | None = None, headers: dict | None = None,
     # --- content / links
     text = p.visible_text()
     words = len(text.split())
-    js_app = any(s.get("src") and (s.get("type") == "module" or "/assets/" in s["src"] or ".js" in s["src"])
-                 for s in p.scripts)
+    js_app = any(_is_app_bundle(s, url) for s in p.scripts)
     if words < 50 and indexable and js_app:
         F.append(finding("high", "content-js-only", "Only ~%d visible words in the server HTML and the page loads a "
                          "JavaScript app: crawlers that don't run JS, link previews and most AI crawlers see an almost "
@@ -251,6 +298,17 @@ def cmd_page(args) -> dict:
     return res
 
 
+def soft_404_probe(url: str, ua: str | None = None):
+    """Request a made-up URL on `url`'s host; a 200 answer means the site serves soft 404s."""
+    probe = origin(url) + "/nseo-probe-" + secrets.token_hex(6)
+    pr = fetch(probe, ua=ua)
+    if pr.error or pr.status != 200:
+        return None
+    return finding("high", "soft-404", "A made-up URL returns 200 instead of 404/410%s. Search engines treat such "
+                   "pages as soft 404s and spend crawl budget on them." % (
+                       " (after redirecting to %s)" % pr.final_url if pr.chain else ""), probe)
+
+
 SECURITY_HEADERS = ["strict-transport-security", "content-security-policy", "x-content-type-options",
                     "x-frame-options", "referrer-policy", "permissions-policy"]
 
@@ -287,8 +345,15 @@ def cmd_headers(args) -> dict:
             if hr.status not in (301, 308) or not loc.startswith("https://"):
                 F.append(finding("high", "http-not-redirected",
                                  "http:// does not permanently redirect to https:// (status %d)." % hr.status, loc or None))
+    elif is_local(r.final_url):
+        F.append(finding("info", "local-host", "Local host: HTTPS, HSTS and http->https redirect checks were skipped. "
+                         "Check them on the deployed site."))
     else:
         F.append(finding("high", "not-https", "Final URL is not HTTPS."))
+    if r.status == 200:
+        soft = soft_404_probe(r.final_url, args.ua or "browser")
+        if soft:
+            F.append(soft)
     missing_sec = [x for x in SECURITY_HEADERS[1:] if x not in h]
     if missing_sec:
         F.append(finding("info", "security-headers-missing", "Missing security headers (not a ranking factor, but "

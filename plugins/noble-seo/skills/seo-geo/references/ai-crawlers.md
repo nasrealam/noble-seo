@@ -27,14 +27,14 @@ own page (listed). Checked against those pages in late 2026.
 | Common Crawl | `CCBot` | open dataset used by many model trainers | honoured | removes from future Common Crawl snapshots (not from datasets already published) | commoncrawl.org/ccbot |
 | ByteDance | `Bytespider` | training / search for ByteDance products | compliance has been publicly questioned; verify in your own logs | may require WAF rules | server logs |
 
-`nseo robots` reports allow/deny for the bots it knows (see the contract list). For bots it
-doesn't cover, read the robots.txt groups manually.
+`nseo robots` reports allow/deny for the 22 crawlers it knows (the `bots` list in its output) and
+prints every group's rules. For any other bot, add `--bot <product-token>` (repeatable).
 
 ## Non-robots controls
 
 | Control | Scope | Notes |
 |---|---|---|
-| Search Console → Settings → *Search generative AI* | Google AI Overviews, AI Mode, generative AI features in Discover | Exclude = no display and no grounding in those features, no traffic from them; does not affect training (Google-Extended) or normal Search. Takes days to apply. Confirm in Search Console Help. |
+| Search Console → Settings → *Search generative AI* | Google AI Overviews, AI Mode, generative AI features in Discover | Exclude = no display and no grounding in those features, no traffic from them; does not affect training (Google-Extended) or normal Search. Takes days to apply. Confirm in Search Console Help. Scope re-checked 2026-12-23 against Google's "Control how your content is used for generative AI at Google" (developers.google.com/search/docs/fundamentals/gen-ai-controls). |
 | `nosnippet`, `max-snippet`, `data-nosnippet` | Google snippets and use as direct input to AI Overviews/AI Mode | Also shrinks normal snippets — a real cost. |
 | `noindex` | Removes from Google Search including AI features | Only if the page shouldn't be in Search at all. |
 | Bing `noarchive` / `nocache` robots values | Bing chat answers (2023 announcement) | `nocache` = may appear with title/URL/snippet only; `noarchive` = not in chat answers. Confirm current Copilot behaviour in Bing's docs. |

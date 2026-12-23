@@ -34,7 +34,7 @@ Append to `seo/geo/citations-<YYYY-MM-DD>.csv`.
 
 ## 3. First-party reports (free, most reliable)
 
-- **Google Search Console → Generative AI performance report** — impressions/clicks for AI
+- **Google Search Console → Generative AI performance report** (in the Search Central updates log on 1 Dec 2026; re-checked 2026-12-23) — impressions/clicks for AI
   Overviews and AI Mode by page, country and device. Available only for sites with enough
   impressions that are not excluded via the Search generative AI control. Confirm current
   metrics in Search Console Help.

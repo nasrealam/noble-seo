@@ -125,6 +125,8 @@ build and start/preview commands, the port, the list of changed routes, and for 
 expected title, description, canonical, robots, and OG image URL. It builds, serves, runs
 `nseo page http://localhost:<port><route> --ua googlebot` (and `--ua browser` where the framework
 streams metadata), checks `/sitemap.xml` and `/robots.txt`, and returns pass/fail per route.
+To keep a fix from regressing, offer a CI step that serves the build and runs
+`nseo page http://localhost:<port><route> --fail-on high` for the key routes (exit code 2 fails the job).
 
 If the agent can't build (missing env vars, DB), it reports what blocked it; ask the user for a
 safe dummy `.env` or a preview URL, then verify with `nseo page <preview-url>`. A fix is not done

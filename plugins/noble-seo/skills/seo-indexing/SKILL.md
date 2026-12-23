@@ -83,7 +83,9 @@ Rules (sitemaps.org protocol and Google's *Build and submit a sitemap* doc):
 - Image/video/news extensions → `seo-media` and `seo-discover`; hreflang in sitemaps → `seo-international`.
 
 Verify after building: `nseo sitemap http://localhost:<port>/sitemap.xml --check 50` (or the
-`seo-build-verifier` agent) — every sampled URL must be 200 and indexable.
+`seo-build-verifier` agent) — every sampled URL must be 200 and indexable. When the sitemap is on a
+local host, the sampled production URLs are fetched from that local server (same paths), so the
+check tests this build and never contacts production. For a staging host, add `--rebase <staging-origin>`.
 
 ## 6. After deploy: notify search engines (only with OK)
 

@@ -20,6 +20,10 @@ add `--format md` for a markdown table. Findings carry `severity` (`blocker | hi
 low | info`), `code`, `message`, `evidence`. Run `nseo --help` or `nseo <command> --help` for
 options.
 
+Two options work on every command: `--out <file>` also saves the JSON (folders are created), and
+`--fail-on <severity>` exits with code 2 when any finding is that severe or worse - use it for
+CI or pre-deploy gates, e.g. `nseo page <url> --fail-on blocker`.
+
 ## Safety rules (apply to every skill)
 
 - Never commit, push, open PRs or issues, submit URLs to search engines (IndexNow, Search
@@ -47,7 +51,7 @@ options.
 | `seo-performance` | Core Web Vitals (LCP, INP, CLS), consent banners, CDN/cache headers, compression, edge redirects |
 | `seo-security` | Hacked-site spam, cloaking, negative SEO, manual actions and reconsideration |
 | `seo-commerce` | Merchant Center feeds, free listings, Product/Offer, faceted navigation, out-of-stock |
-| `seo-places` | Google Business Profile, Apple Business Connect, Bing Places, NAP, LocalBusiness |
+| `seo-places` | Google Business Profile, Apple Business (formerly Apple Business Connect), Bing Places, NAP, LocalBusiness |
 | `seo-media` | Video (VideoObject, key moments, YouTube), podcasts, image search |
 | `seo-discover` | Google Discover, Google News, Top Stories, news sitemaps |
 | `seo-preview` | Social/link previews (OG, X/Twitter, LinkedIn, Slack, iMessage, WhatsApp, Discord), OG images |
@@ -84,7 +88,9 @@ Run the fast checks first, because one blocker explains more than fifty low find
 3. Ask whether they have Search Console (Page indexing, Manual actions, Security issues,
    Performance with date comparison) — traffic-drop questions need it. Check dates against
    known Google updates (Search Status Dashboard: status.search.google.com) and the user's
-   deploy history (`seo-indexing` change log, `seo-experiments` attribution).
+   deploy history (`seo-indexing` change log, `seo-experiments` attribution). With a Performance
+   export, `nseo gsc <export.csv> --compare <previous.csv>` lists the pages or queries that lost
+   the most clicks.
 4. Report the likely cause(s) with evidence, then offer the full audit.
 
 ## Step 3: full-audit mode

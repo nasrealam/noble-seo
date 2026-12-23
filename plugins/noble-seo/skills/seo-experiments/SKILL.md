@@ -55,8 +55,8 @@ Rules for the data:
 - Use only `date` and `page` dimensions. Adding `query` drops anonymized queries and undercounts.
 - Drop the most recent ~3 days; Search Console data is still being finalized.
 - Normalize URLs (strip tracking params, trailing-slash variants) so one page = one row per day.
-- Convert to the `nseo abtest` shape: `date,page,group,clicks`. To analyze impressions instead,
-  put impressions in the `clicks` column and say so in the report.
+- Convert to the `nseo abtest` shape: `date,page,group,clicks`. To analyze another metric, keep
+  its own column (e.g. `impressions`) and pass `--metric impressions`; name the metric in the report.
 - **UI-export caveat:** `nseo abtest` sums each group per day, so a UI export with one aggregate
   series per group runs, but you can't check per-page outliers or balance. Get per-page data for the verdict.
 

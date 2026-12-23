@@ -77,7 +77,8 @@ content and links that exist only after rendering are a risk.
 Work through [references/checks.md](references/checks.md). The main groups:
 
 - **Status codes** — 4xx/5xx on internal links, 5xx on robots.txt (Google may treat the site as
-  disallowed), soft 404s, 200 responses on obviously missing URLs (test a random path).
+  disallowed), soft 404s, 200 responses on obviously missing URLs (`nseo headers` and `nseo crawl` probe a
+  made-up path and report `soft-404`).
 - **Redirects** — chains (2+ hops), loops, 302/307 used for permanent moves, redirects to
   non-200, internal links pointing at redirects, `http`→`https` and host normalisation.
 - **Canonicals** — missing, relative, pointing to non-200/redirect/noindexed URLs, canonical
@@ -109,7 +110,11 @@ cross-reference rather than auditing them here.
 
 ### 5. Score and prioritise
 
-1. Score with [references/scoring-rubric.md](references/scoring-rubric.md). Show the per-category
+1. Compute the score with `nseo score crawl.json robots.json sitemap.json headers.json --out score.json`
+   (from the audit folder). It applies [references/scoring-rubric.md](references/scoring-rubric.md)
+   exactly, so the same data always gives the same number. Findings you add by hand (rendering
+   checks, `nseo page` template checks) are not in it: apply their penalties with the rubric and
+   show the adjustment. Show the per-category
    arithmetic, not just the total. Mark categories that don't apply (e.g. hreflang on a
    single-language site) as N/A — their weight is redistributed as the rubric describes.
 2. Group findings by **issue type**, not by URL ("37 pages have duplicate titles", with the

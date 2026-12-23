@@ -71,7 +71,8 @@ on the page for each finding.
 
 1. Build a table of all indexable content URLs: clicks, impressions, trend (last 3 months vs
    the same period a year earlier, or vs previous 3 months for young sites), top query, inlinks,
-   backlinks if known, conversions.
+   backlinks if known, conversions. `nseo gsc <pages.csv> --compare <previous.csv>` gives the
+   click totals and the declining pages; `nseo crawl` gives the inlinks.
 2. Apply the decision table in [references/decision-tables.md](references/decision-tables.md).
 3. For consolidations, output a redirect map (`old → new`, 301) and list content to carry over.
    For prunes, prefer improve or merge over delete; noindex only for pages useful to users but
@@ -81,6 +82,10 @@ on the page for each finding.
 
 From a GSC export (query + page): find queries where 2+ of the user's URLs each get a
 meaningful share of impressions, especially where the ranking URL switches over time.
+`nseo gsc <export.csv>` lists them (two or more pages with 20%+ of a query's impressions) when
+the export has both columns; the Search Console UI export does not, so use the API, BigQuery
+or Looker Studio. The same command lists striking-distance queries (positions 5-20) and
+top-5 queries with unusually low CTR.
 Method and thresholds: [references/decision-tables.md](references/decision-tables.md#cannibalization).
 Without GSC: `site:<domain> "<keyword>"` and the crawl's duplicate/similar titles. Only call it
 cannibalization when the pages target the same intent; two URLs for different intents on

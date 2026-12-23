@@ -18,11 +18,11 @@ page speed → `seo-performance`; general sitemaps/robots → `seo-indexing`; sc
 | Topic | Current state (Nov 2026) | Confirm in |
 |---|---|---|
 | Discover images | Large images ≥ 1200 px wide, > 300,000 total pixels, 16:9 works best; enable with `max-image-preview:large` (or AMP); avoid logos and text-heavy images | Search Central "Get on Discover" |
-| Discover "Follow" (RSS-based) | **Removed** — Google dropped the guidance in Nov 2025; feeds are no longer needed for Discover follow | Search Central documentation updates |
+| Discover "Follow" (RSS-based) | **Removed** — Google dropped the guidance on 19 Nov 2025; feeds are no longer needed for Discover follow | Search Central documentation updates (re-checked 2026-12-23) |
 | Discover reach | Discover performance report includes Chrome traffic; covers last 16 months | "Get on Discover" |
 | Google News inclusion | Automatic; no application. Publisher Center no longer accepts new publications (since Apr 2024) and Google News uses automatically generated publication pages (since 2025) | Publisher Center Help announcements |
 | Top Stories | Any page that meets Google News content policies can appear; **AMP not required** (since 2021) | Search Central "Google News" / page experience docs |
-| Preferred Sources | Users star sources for Top Stories (all languages where Search is available); sites can add Google's "add as preferred source" button; also badges in AI Mode/AI Overviews | Search Central "Preferred sources" |
+| Preferred Sources | Users star sources for Top Stories (all languages where Search is available); sites can add Google's "add as preferred source" button; also badges in AI Mode/AI Overviews. Since 1 Dec 2026 Google groups preferred sources and follows under **favorites**; buttons using the older `google-add-preferred-source-btn` attribute keep working | Search Central documentation updates, 30 Jan to 4 Dec 2026 (re-checked 2026-12-23); read the current favorites doc before adding a button |
 | News sitemap | Only articles created in the last 2 days; up to 1,000 `news:news` entries per sitemap | Search Central "News sitemap" |
 | Article markup | No required properties; recommended `headline`, `image`, `datePublished`, `dateModified`, `author` (name, url) | Search Central "Article structured data" |
 | `Googlebot-News` | Controls crawling for Google News; Google corrected its docs in Apr 2025 — it does not govern the News tab in Search | Google crawlers list |
@@ -36,7 +36,8 @@ the standout tag, `news_keywords`, or Google sitemap ping (retired).
 2. Ask: is this a news publisher (timely reporting, named authors, dates), an evergreen publisher,
    or a brand/ecommerce site? Discover works for all three; Google News/Top Stories mainly for news.
 3. Ask for Search Console exports: *Performance → Discover* and *Performance → Google News* (if
-   present), *Manual actions* (Discover policy actions appear there).
+   present), *Manual actions* (Discover policy actions appear there). `nseo gsc <export.csv>`
+   summarises a Pages export and, with `--compare <previous.csv>`, the articles that lost clicks.
 
 ## 2. Audit
 
