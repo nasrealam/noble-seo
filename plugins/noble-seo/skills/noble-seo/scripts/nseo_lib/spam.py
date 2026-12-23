@@ -72,6 +72,20 @@ def scan_url(url: str) -> dict:
     if jp > 50 and not lang.startswith("ja"):
         F.append(finding("blocker" if len(JP_CHARS.findall(tb)) < 10 else "high", "japanese-keyword-hack",
                          "%d Japanese characters on a non-Japanese page (classic Japanese keyword hack signature)." % jp))
+    # Hacked sites often redirect only visitors who arrive from a search result.
+    s = fetch(url, ua="browser", extra_headers={"Referer": "https://www.google.com/"})
+    if not s.error:
+        ts = parse_html(s.text()).visible_text()
+        comparison["search_referrer"] = {"status": s.status, "final_url": s.final_url, "words": len(ts.split())}
+        if urllib.parse.urlsplit(s.final_url).netloc != urllib.parse.urlsplit(b.final_url).netloc:
+            F.append(finding("blocker", "search-referrer-redirect", "Visitors arriving from Google are redirected to "
+                             "another host; direct visitors are not (a common hacked-site pattern).",
+                             [b.final_url, s.final_url]))
+        else:
+            only_ref = sorted({m.group(0).lower() for m in SPAM_TERMS.finditer(ts)} - set(spam_b))
+            if only_ref:
+                F.append(finding("blocker", "spam-for-search-visitors", "Spam terms shown only to visitors arriving "
+                                 "from Google.", only_ref))
     for label, p in (("googlebot", pg), ("browser", pb)):
         host = urllib.parse.urlsplit(url).netloc
         hidden_ext = [a["href"] for a in p.anchors if a["hidden"] and (a.get("href") or "").startswith("http")

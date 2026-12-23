@@ -26,6 +26,10 @@ BOTS = [
     ("meta-externalagent", "Meta AI"),
     ("Amazonbot", "Amazon / Alexa"),
     ("DuckAssistBot", "DuckDuckGo AI answers"),
+    ("Baiduspider", "Baidu Search (China)"),
+    ("YandexBot", "Yandex Search (also obeys a 'Yandex' group)"),
+    ("Yeti", "Naver Search (South Korea)"),
+    ("SeznamBot", "Seznam Search (Czech Republic)"),
 ]
 
 
@@ -34,6 +38,7 @@ BOTS = [
 FALLBACK = {
     "googlebot-image": "googlebot", "googlebot-news": "googlebot", "googlebot-video": "googlebot",
     "storebot-google": "googlebot", "google-inspectiontool": "googlebot",
+    "yandexbot": "yandex",
 }
 
 
@@ -147,10 +152,13 @@ def cmd_robots(args) -> dict:
     rb = Robots(text)
     paths = [_clean_path(p) for p in (args.test or ["/"])]
     results = []
-    for bot, purpose in BOTS:
+    known = {b.lower() for b, _ in BOTS}
+    extra = [(b, "requested with --bot") for b in (getattr(args, "bot", None) or []) if b.lower() not in known]
+    for bot, purpose in BOTS + extra:
         row = {"bot": bot, "purpose": purpose}
         for p in paths:
             ok, agent, rule = rb.allowed(bot, p)
+            row["group"] = agent or "(none: everything allowed)"
             row[p] = "allow" if ok else "BLOCK"
             if rule and not ok:
                 row["rule(%s)" % p] = "%s [group %s]" % (rule, agent)
@@ -169,7 +177,9 @@ def cmd_robots(args) -> dict:
     if rb.crawl_delays:
         F.append(finding("info", "crawl-delay", "Crawl-delay is ignored by Google (Bing honours it).", rb.crawl_delays))
     return {"command": "robots", "url": url, "status": r.status, "sitemaps": rb.sitemaps,
-            "groups": [{"agents": g["agents"], "rules": len(g["rules"])} for g in rb.groups],
+            "groups": [{"agents": g["agents"], "rule_count": len(g["rules"]),
+                        "rules": [("Allow: " if a else "Disallow: ") + pat for a, pat in g["rules"][:100]]}
+                       for g in rb.groups],
             "bots": results, "findings": sort_findings(F), "summary": count_findings(F)}
 
 

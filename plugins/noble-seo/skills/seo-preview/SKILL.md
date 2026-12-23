@@ -71,10 +71,11 @@ Flag:
 - Image too small (< 1200 px wide → small-card layouts on several platforms), wrong ratio, too heavy
   (> ~300 KB risks WhatsApp; > 5 MB fails X/LinkedIn; > 8 MB fails Facebook), unsupported format
   (WebP/AVIF/SVG aren't safe everywhere — use PNG/JPEG for OG).
-- Missing `og:image:width`/`height` (Facebook/Discord/WhatsApp render faster/larger with them).
+- Missing or wrong `og:image:width`/`height` (Facebook/Discord/WhatsApp render faster/larger with
+  them; `nseo preview` reports `og-image-no-dimensions` and `og-image-dimensions-wrong`).
 - `og:url` ≠ canonical; titles identical site-wide; description missing.
 - Multiple conflicting `og:image` tags (platforms pick differently — Discord shows up to 4, WhatsApp
-  reportedly uses the last); duplicate tags from theme + plugin.
+  reportedly uses the last); duplicate tags from theme + plugin (`og-image-multiple` in `nseo preview`).
 - Robots/auth: preview bots hitting a login wall, geo/cookie interstitial, or bot challenge page.
 - Server encoding: Facebook's crawler accepts only gzip/deflate — Brotli-only responses break it.
 

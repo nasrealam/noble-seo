@@ -9,7 +9,7 @@ SEO tools skip — **app stores, package registries, deep links, split tests, Me
 hacked-site cleanup** — and keeps the classic audit, schema, content and AI-search work.
 
 - 19 skills + 2 subagents, one entry point: just ask Claude to "improve my SEO"
-- `nseo`: a tested, zero-dependency CLI (Python 3.10+ standard library only) — 15 commands
+- `nseo`: a tested, zero-dependency CLI (Python 3.10+ standard library only) — 17 commands
 - Works on Windows, macOS and Linux; no paid API required
 - Never commits, pushes, submits or uploads without asking you first
 
@@ -73,7 +73,7 @@ Skills find the `nseo` helper in `~/.claude/skills/noble-seo/scripts/` automatic
 | `seo-content` | E-E-A-T, search intent, briefs, refresh/consolidate/prune, cannibalization, internal links, free keyword research. |
 | `seo-international` | hreflang, locale URLs, and Baidu, Yandex, Naver, Seznam, Bing specifics. |
 | `seo-commerce` | Merchant Center feeds, free listings, product schema, faceted navigation, out-of-stock handling. |
-| `seo-places` | Google Business Profile, Apple Business Connect, Bing Places, NAP, location pages. |
+| `seo-places` | Google Business Profile, Apple Business (formerly Apple Business Connect), Bing Places, NAP, location pages. |
 | `seo-media` | Video, podcast and image search. |
 | `seo-discover` | Google Discover, Google News, Top Stories, news sitemaps. |
 | **Measurement** | |
@@ -96,16 +96,18 @@ python plugins/noble-seo/skills/noble-seo/scripts/nseo.py <command> [--format md
 | `routes [dir]` | Routes from source and whether each defines metadata |
 | `page <url\|file>` | Title, description, canonical, robots, OG, JSON-LD, hreflang, headings, images |
 | `crawl <url>` | Same-host crawl: broken links, redirects, duplicates, depth, orphans, hreflang return links |
-| `sitemap <url>` | Sitemap / index validation, sampled URL checks |
-| `robots <url>` | Rules per crawler, for 18 search and AI crawlers |
-| `headers <url>` | Redirects, compression, caching, X-Robots-Tag, HTTPS, security headers |
+| `sitemap <url>` | Sitemap / index validation, sampled URL checks (`--rebase` to check a local or staging build) |
+| `robots <url>` | Rules per crawler, for 22 search and AI crawlers (Google, Bing, Baidu, Yandex, Naver, Seznam, AI bots); `--bot` for any other |
+| `headers <url>` | Redirects, compression, caching, X-Robots-Tag, HTTPS, security headers, soft-404 probe |
 | `deeplinks <domain>` | apple-app-site-association and assetlinks.json |
-| `store-lint [dir]` | App Store / Play (Fastlane), VS Code, browser extension, crates.io, npm, PyPI metadata |
+| `store-lint [dir]` | App Store / Play (Fastlane), VS Code, browser extension, crates.io, npm, PyPI, pub.dev, winget, Homebrew, Expo metadata |
 | `preview <url>` | Link-preview tags and og:image type, size and dimensions |
 | `llms <url>` | llms.txt presence and structure |
-| `spam-scan <url\|dir>` | Cloaking (Googlebot vs browser), spam injections, hidden links, malicious code |
+| `spam-scan <url\|dir>` | Cloaking (Googlebot vs browser), redirects for search visitors only, spam injections, hidden links, malicious code |
 | `indexnow` | Key generation and URL submission (dry run unless `--send`) |
 | `abtest <csv>` | Split-test analysis: difference-in-differences with bootstrap CI |
+| `gsc <csv>` | Search Console export: striking-distance queries, low CTR, cannibalization, declining pages |
+| `score <crawl.json> [...]` | The audit's 0-100 score from saved outputs, with the per-category arithmetic |
 | `diff <a.json> <b.json>` | What changed between two crawls |
 
 Every finding has a severity (`blocker`, `high`, `medium`, `low`, `info`), a code, and evidence.
@@ -128,7 +130,7 @@ projects; `noble-seo` was built to cover what we found missing.
 | App Store / Play / Microsoft Store / extension / package listings | ✅ | ❌ |
 | Deep links (Universal Links, App Links) | ✅ | ❌ |
 | SEO split testing & deploy attribution | ✅ | ❌ |
-| Merchant Center feeds, Apple Business Connect, podcasts, Discover/News | ✅ | Rare or absent |
+| Merchant Center feeds, Apple Business, podcasts, Discover/News | ✅ | Rare or absent |
 | Hacked-site spam & cloaking scan | ✅ | Penalty recovery only, in one repo |
 | Technical audit, schema, AI search, content, international | ✅ | ✅ |
 | Paid API required | No | Often, for core features |

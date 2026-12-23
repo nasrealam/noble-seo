@@ -9,7 +9,7 @@ active, open the gallery and the updates page and confirm. Record the date you c
 
 | Feature / type | Status | Source (Search Central updates log unless noted) |
 |---|---|---|
-| FAQ (`FAQPage`) | Rich result no longer shown in Google Search from 7 May 2026; docs removed 15 June 2026. (Previously limited to well-known government and health sites since 2023.) `FAQPage` remains a valid schema.org type. | updates log, May/June 2026 |
+| FAQ (`FAQPage`) | Rich result no longer shown in Google Search from 7 May 2026; docs removed 15 June 2026. (Previously limited to well-known government and health sites since 2023.) `FAQPage` remains a valid schema.org type. | updates log entries of 8 May and 15 June 2026 (re-checked 2026-12-23) |
 | HowTo (`HowTo`) | Rich result removed (mobile and desktop) in 2023. | Search Central blog, 2023 |
 | Practice problems | Removed from Search; docs removed Jan 2026. | updates log |
 | Course info, Estimated salary, Learning video, Special announcement, Vehicle listing | Deprecated June 2025, docs removed Sept 2025. | updates log |

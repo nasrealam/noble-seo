@@ -225,6 +225,14 @@ def cmd_store_lint(args) -> dict:
                 _lint_pyproject(p, rel, F, found)
             elif f == "manifest.json":
                 _lint_ext_manifest(p, rel, F, found)
+            elif f == "app.json":
+                _lint_expo(p, rel, F, found)
+            elif f == "pubspec.yaml":
+                _lint_pubspec(p, rel, F, found)
+            elif f.endswith((".yaml", ".yml")) and ".locale." in f:
+                _lint_winget(p, rel, f, F, found)
+            elif f.endswith(".rb") and os.path.basename(dirpath) in ("Formula", "Casks", "HomebrewFormula"):
+                _lint_homebrew(p, rel, f, F, found)
             elif f.lower() == "package.appxmanifest" or f.lower() == "appxmanifest.xml":
                 found.append({"surface": "Microsoft Store package (MSIX)", "path": os.path.join(rel, f)})
                 txt = _read(p)
@@ -328,3 +336,132 @@ def _lint_ext_manifest(p, rel, F, found):
         F.append(finding("high", "ext-description-long", "Description is %d chars (Chrome limit 132)." % len(desc), where))
     if not m.get("icons"):
         F.append(finding("medium", "ext-no-icons", "No icons (128x128 needed for the store).", where))
+
+
+def _yaml_top(text: str) -> dict:
+    """Top-level `key: value` pairs and simple `- item` lists of a YAML file. Enough for manifests."""
+    out: dict = {}
+    key = None
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        m = re.match(r"^([A-Za-z_][\w.-]*):\s*(.*)$", line)
+        if m:
+            key, val = m.group(1), m.group(2).split(" #")[0].strip()
+            if val.startswith("[") and val.endswith("]"):
+                out[key] = [x.strip().strip("'\"") for x in val[1:-1].split(",") if x.strip()]
+            elif val in ("", "|", ">", "|-", ">-"):
+                out[key] = [] if val == "" else ""
+            else:
+                out[key] = val.strip("'\"")
+        elif key is not None and re.match(r"^\s*-\s+\S", line) and isinstance(out.get(key), list):
+            out[key].append(line.split("-", 1)[1].strip().strip("'\""))
+        elif key is not None and line[:1] in " \t" and isinstance(out.get(key), str):
+            out[key] = (out[key] + " " + line.strip()).strip()  # folded/literal block text
+        elif key is not None and line[:1] in " \t" and out.get(key) == []:
+            out[key] = {"_nested": True}  # a mapping we don't read
+    return out
+
+
+def _lint_winget(p, rel, f, F, found):
+    text = _read(p)
+    if "PackageIdentifier:" not in text or "PackageLocale:" not in text:
+        return  # only the locale manifest carries listing text
+    y = _yaml_top(text)
+    where = os.path.join(rel, f)
+    found.append({"surface": "winget manifest", "path": where, "name": y.get("PackageIdentifier")})
+    short = y.get("ShortDescription")
+    if not short:
+        F.append(finding("high", "winget-no-short-description", "No ShortDescription (required; shown in `winget search`/`show`).", where))
+    elif len(short) > 256:
+        F.append(finding("blocker", "winget-short-description-long", "ShortDescription is %d chars (limit 256)." % len(short), where))
+    tags = y.get("Tags") if isinstance(y.get("Tags"), list) else []
+    if not tags:
+        F.append(finding("medium", "winget-no-tags", "No Tags; `winget search --tag` and plain search match on them.", where))
+    elif len(tags) > 16:
+        F.append(finding("blocker", "winget-too-many-tags", "%d Tags (limit 16)." % len(tags), where))
+    long_tags = [t for t in tags if len(t) > 40]
+    if long_tags:
+        F.append(finding("blocker", "winget-tag-long", "Tags over 40 chars.", long_tags))
+    for k in ("Moniker", "PackageUrl", "License", "Description"):
+        if not y.get(k):
+            F.append(finding("low", "winget-missing-" + k.lower(), "No %s." % k, where))
+
+
+def _lint_homebrew(p, rel, f, F, found):
+    text = _read(p)
+    if not re.search(r"^\s*(?:class \w+ < Formula|cask\s+[\"'])", text, re.M):
+        return
+    where = os.path.join(rel, f)
+    cask = bool(re.search(r"^\s*cask\s+[\"']", text, re.M))
+    found.append({"surface": "Homebrew %s" % ("cask" if cask else "formula"), "path": where})
+    m = re.search(r"^\s*desc\s+[\"'](.*)[\"']\s*$", text, re.M)
+    name = os.path.splitext(f)[0]
+    if not m:
+        F.append(finding("high", "brew-no-desc", "No desc (shown in `brew search --desc` and `brew info`).", where))
+    else:
+        desc = m.group(1)
+        if len(name) + 2 + len(desc) > 80:
+            F.append(finding("medium", "brew-desc-long", "Name + desc is %d chars; `brew audit` wants 80 or fewer."
+                             % (len(name) + 2 + len(desc)), where))
+        if re.match(r"^(a|an|the)\s", desc, re.I):
+            F.append(finding("low", "brew-desc-article", "desc should not start with an article (`brew audit`).", desc))
+        if desc.endswith("."):
+            F.append(finding("low", "brew-desc-period", "desc should not end with a full stop (`brew audit`).", desc))
+        if name.lower() in re.findall(r"[\w-]+", desc.lower()):
+            F.append(finding("low", "brew-desc-name", "desc should not repeat the %s name." % ("cask" if cask else "formula"), desc))
+    hp = re.search(r"^\s*homepage\s+[\"'](.*)[\"']", text, re.M)
+    if not hp:
+        F.append(finding("medium", "brew-no-homepage", "No homepage.", where))
+    elif hp.group(1).startswith("http://"):
+        F.append(finding("low", "brew-homepage-http", "homepage should be https.", hp.group(1)))
+
+
+def _lint_expo(p, rel, F, found):
+    try:
+        cfg = json.loads(_read(p))
+    except ValueError:
+        return
+    expo = cfg.get("expo") if isinstance(cfg, dict) else None
+    if not isinstance(expo, dict):
+        return
+    where = os.path.join(rel, "app.json")
+    found.append({"surface": "Expo app config", "path": where, "name": expo.get("name")})
+    name = expo.get("name") or ""
+    if not name:
+        F.append(finding("high", "expo-no-name", "No expo.name (the default store and home-screen name).", where))
+    elif len(name) > 30:
+        F.append(finding("medium", "expo-name-long", "expo.name is %d chars; App Store and Play titles allow 30." % len(name), where))
+    for plat, key in (("ios", "bundleIdentifier"), ("android", "package")):
+        if not (expo.get(plat) or {}).get(key):
+            F.append(finding("medium", "expo-missing-%s-id" % plat, "No expo.%s.%s; needed for store builds and for "
+                             "Universal Links / App Links." % (plat, key), where))
+    if not expo.get("icon"):
+        F.append(finding("medium", "expo-no-icon", "No expo.icon.", where))
+    if not os.path.exists(os.path.join(os.path.dirname(p), "store.config.json")):
+        F.append(finding("info", "expo-no-eas-metadata", "No store.config.json: store listing text is not in the repo. "
+                         "EAS Metadata can keep it under version control.", where))
+
+
+def _lint_pubspec(p, rel, F, found):
+    text = _read(p)
+    y = _yaml_top(text)
+    where = os.path.join(rel, "pubspec.yaml")
+    if y.get("publish_to") == "none":
+        found.append({"surface": "Flutter app (not published to pub.dev)", "path": where, "name": y.get("name")})
+        F.append(finding("info", "flutter-app", "Flutter app: store listing text lives in App Store Connect / Play "
+                         "Console or fastlane metadata, not in pubspec.yaml.", where))
+        return
+    found.append({"surface": "pub.dev package", "path": where, "name": y.get("name")})
+    desc = y.get("description") if isinstance(y.get("description"), str) else ""
+    if not desc:
+        F.append(finding("high", "pub-no-description", "No description (required to publish).", where))
+    elif not 60 <= len(desc) <= 180:
+        F.append(finding("medium", "pub-description-length", "description is %d chars; pub.dev scoring wants 60-180." % len(desc), where))
+    if not (y.get("repository") or y.get("homepage")):
+        F.append(finding("medium", "pub-no-repository", "No repository or homepage.", where))
+    topics = y.get("topics") if isinstance(y.get("topics"), list) else []
+    if len(topics) > 5:
+        F.append(finding("high", "pub-too-many-topics", "%d topics; pub.dev allows at most 5." % len(topics), where))
+    elif not topics:
+        F.append(finding("low", "pub-no-topics", "No topics (pub.dev search facets).", where))

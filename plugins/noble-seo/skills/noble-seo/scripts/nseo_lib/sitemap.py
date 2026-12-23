@@ -6,7 +6,8 @@ import re
 import urllib.parse
 import xml.etree.ElementTree as ET
 
-from .core import fetch, finding, sort_findings, count_findings, ensure_url, origin, is_html, normalize_url
+from .core import (fetch, finding, sort_findings, count_findings, ensure_url, origin, is_html, is_local,
+                   normalize_url, rebase)
 from .page import analyze_html
 
 LASTMOD_RE = re.compile(r"^\d{4}(-\d{2}(-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2}))?)?)?$")
@@ -107,8 +108,20 @@ def cmd_sitemap(args) -> dict:
     bad = [l for l in locs if not re.match(r"^https?://", l)]
     if bad:
         F.append(finding("high", "sitemap-relative-loc", "%d <loc> values are not absolute URLs." % len(bad), bad[:5]))
+    # A local or staging build lists production URLs. Check them on the build under test instead of
+    # fetching production, where pages that aren't deployed yet would look broken.
+    base = getattr(args, "rebase", None)
+    if base:
+        base = ensure_url(base) if "://" in base or not is_local("http://" + base) else "http://" + base
+    elif sitemaps and is_local(sitemaps[0]):
+        base = origin(sitemaps[0])
     other = [l for l in locs if l.startswith("http") and urllib.parse.urlsplit(l).netloc != host]
-    if other:
+    if other and base:
+        hosts = sorted({urllib.parse.urlsplit(l).netloc for l in other})
+        F.append(finding("info" if len(hosts) == 1 else "medium", "sitemap-rebased",
+                         "Sitemap URLs are on %s; --check fetches them from %s instead (same paths)." % (
+                             ", ".join(hosts[:3]), base)))
+    elif other:
         F.append(finding("medium", "sitemap-other-host", "%d URLs are on a different host than the sitemap." % len(other), other[:5]))
     dupes = len(locs) - len(set(locs))
     if dupes:
@@ -129,8 +142,11 @@ def cmd_sitemap(args) -> dict:
         sample = locs[::step][:n]
 
         def check(u):
-            r = fetch(u)
+            target_url = rebase(u, base) if base else u
+            r = fetch(target_url)
             row = {"url": u, "status": r.status or r.error, "final_url": r.final_url, "redirects": len(r.chain)}
+            if base:
+                row["fetched"] = target_url
             if r.ok and is_html(r):
                 res = analyze_html(r.text(), url=r.final_url, headers=r.headers, status=r.status)
                 row["indexable"] = res["indexable"]

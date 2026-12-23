@@ -21,3 +21,16 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Lint skills and manifests
         run: python scripts/check_skills.py
+
+  validate-plugin:
+    # Claude Code's own manifest check. Non-blocking until it has run green here once.
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+      - run: npm install -g @anthropic-ai/claude-code
+      - run: claude plugin validate .
+      - run: claude plugin validate plugins/noble-seo

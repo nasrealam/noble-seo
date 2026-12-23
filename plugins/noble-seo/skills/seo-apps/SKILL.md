@@ -44,8 +44,10 @@ Use `python3` if `python` is not found.
 ### 2. Lint what exists
 
 Run `nseo store-lint .` (add `--format md` for a table). It checks Fastlane iOS/Android char
-limits, `package.json`, `Cargo.toml`, VS Code extension fields, browser `manifest.json`, and
-`pyproject.toml`. Then check by hand what it doesn't cover:
+limits, `package.json`, `Cargo.toml`, VS Code extension fields, browser `manifest.json`,
+`pyproject.toml`, `pubspec.yaml` (pub.dev), winget locale manifests, Homebrew formulae/casks and
+Expo `app.json`. Microsoft Store listing text (Partner Center) and Mac App Store are not linted
+beyond the MSIX display name. Then check by hand what it doesn't cover:
 
 - Apple: words repeated across name, subtitle, and keywords; spaces after commas in `keywords.txt`; competitor names; "app" or the category name in keywords.
 - Play: title/icon/developer name against the *Google Play Metadata policy* (no "#1", "best", "free", emoji, ALL CAPS); keyword lists in the full description.

@@ -96,7 +96,8 @@ failures, in order:
 For each target market, follow [references/engines.md](references/engines.md): Baidu, Yandex,
 Naver, Seznam, Bing. Typical actions: register and verify in the engine's webmaster tool,
 submit sitemaps, check robots.txt rules for its crawler (`nseo robots <origin> --test /`
-covers Googlebot/Bingbot; read groups manually for Baiduspider, YandexBot, Yeti, SeznamBot),
+reports Baiduspider, YandexBot, Yeti and SeznamBot next to Googlebot/Bingbot, and prints every
+group's rules; add `--bot <token>` for any other crawler),
 and IndexNow for engines that support it (→ `seo-indexing`).
 
 ## Output

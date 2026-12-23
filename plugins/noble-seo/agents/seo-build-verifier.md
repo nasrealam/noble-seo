@@ -41,14 +41,19 @@ or the project's `.claude/skills/noble-seo/scripts/`. Use `python3` if `python` 
    - If the framework can stream metadata (Next.js ≥ 15.2 with `generateMetadata`), also run with
      `--ua browser` and with a social-preview UA such as `facebookexternalhit/1.1`; report where the
      tags appear (`<head>` vs `<body>`) for each.
-   - `nseo headers http://localhost:<port><route>` for status, redirects, X-Robots-Tag.
+   - `nseo headers http://localhost:<port><route>` for status, redirects, X-Robots-Tag. On a local
+     host it skips the HTTPS/HSTS checks (`local-host`, info) and probes a made-up path (`soft-404`).
    - Canonical and OG URLs should use the **production** origin even on localhost; a canonical with
-     `localhost` is a failure unless the caller said otherwise.
+     `localhost` is a failure unless the caller said otherwise. `nseo page` reports a production
+     canonical on a local page as `canonical-production-host`: info when the path matches this
+     route, medium when it points at a different path (a failure).
+   - Add `--fail-on high` to get exit code 2 when a route has a blocker or high finding.
    - Any JSON-LD block that fails to parse is a failure.
    - For expected 404/410 routes, request a non-existent item and check the status code.
 5. **Site files:** fetch `/sitemap.xml` (and index children) and `/robots.txt` from localhost;
    check expected inclusion/exclusion. `nseo sitemap http://localhost:<port>/sitemap.xml --check 20`
-   reports sampled URLs — remember they will point at the production origin; check paths, not hosts.
+   samples URLs. They point at the production origin, and the command fetches the same paths from
+   localhost instead (`sitemap-rebased`), so a 404 means the page is missing from this build.
 6. **Stop the server** you started (kill the background process) before reporting.
 
 ## Report format

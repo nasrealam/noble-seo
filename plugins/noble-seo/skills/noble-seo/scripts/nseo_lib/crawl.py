@@ -9,7 +9,7 @@ import time
 import urllib.parse
 
 from .core import fetch, fetch_failed, finding, sort_findings, count_findings, ensure_url, is_html, normalize_url
-from .page import analyze_html
+from .page import analyze_html, soft_404_probe
 from .robots import Robots, path_of
 from .sitemap import discover, load_all
 
@@ -78,6 +78,7 @@ def cmd_crawl(args) -> dict:
             row["h1"] = res["h1"][0] if res["h1"] else None
             row["hreflang"] = res["hreflang"]
             row["findings"] = [f["code"] for f in res["findings"] if f["severity"] in ("blocker", "high", "medium")]
+            row["_issues"] = [(f["code"], f["severity"]) for f in res["findings"] if f["severity"] != "info"]
             out_links = [l["url"] for l in res["links"] if not l["nofollow"]]
         return u, row, out_links, r.chain
 
@@ -108,8 +109,14 @@ def cmd_crawl(args) -> dict:
 
     # --- site-level analysis
     rows = list(pages.values())
+    page_issues: dict = {}  # code -> {severity, pages}; every severity, for `nseo score`
     for r in rows:
         r["inlinks"] = len(inlinks.get(r["url"], ()))
+        for code, sev in r.pop("_issues", []):
+            page_issues.setdefault(code, {"severity": sev, "pages": 0})["pages"] += 1
+    soft = soft_404_probe(start, args.ua)
+    if soft:
+        F.append(soft)
     limited = [r["url"] for r in rows if r["status"] == 429]
     if limited:
         F.append(finding("info", "rate-limited", "%d pages were rate-limited (429); re-run with --workers 2 --delay 1." % len(limited), limited[:10]))
@@ -196,10 +203,12 @@ def cmd_crawl(args) -> dict:
     if len(deep) > 10:
         F.append(finding("info", "weakly-linked", "%d pages have only one internal link pointing at them." % len(deep), deep[:15]))
 
+    hreflang_pages = sum(1 for r in rows if r.get("hreflang"))
     for r in rows:
         r.pop("hreflang", None)
     return {"command": "crawl", "start": start, "pages_crawled": len(rows), "hit_limit": len(rows) >= max_pages,
-            "sitemap_urls": len(sitemap_urls), "pages": rows,
+            "html_pages": sum(1 for r in rows if "word_count" in r), "hreflang_pages": hreflang_pages,
+            "sitemap_urls": len(sitemap_urls), "page_issues": page_issues, "pages": rows,
             "findings": sort_findings(F), "summary": count_findings(F)}
 
 

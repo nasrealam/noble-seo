@@ -5,7 +5,8 @@ import re
 import struct
 import urllib.parse
 
-from .core import fetch, fetch_failed, finding, sort_findings, count_findings, ensure_url, origin, parse_html
+from .core import (fetch, fetch_failed, finding, sort_findings, count_findings, ensure_url, is_local, origin,
+                   parse_html, rebase)
 
 
 def image_info(data: bytes) -> dict:
@@ -61,11 +62,18 @@ def cmd_preview(args) -> dict:
                 "findings": [fetch_failed(r.error or r.status, "blocker", "Preview scrapers can't load the page: ")]}
     p = parse_html(r.text())
     tags = {}
+    og_images = []
     for m in p.metas:
         k = (m.get("property") or m.get("name") or "").lower()
         if k.startswith(("og:", "twitter:")) and "content" in m:
             tags.setdefault(k, m["content"])
+            if k in ("og:image", "og:image:url"):
+                og_images.append(m["content"])
     F = []
+    local = is_local(r.final_url)
+    if len(set(og_images)) > 1:
+        F.append(finding("info", "og-image-multiple", "%d different og:image tags; most platforms use the first one, "
+                         "so put the best image first." % len(set(og_images)), og_images[:5]))
     for k in ("og:title", "og:description", "og:image", "og:url", "og:type"):
         if k not in tags:
             F.append(finding("high" if k in ("og:title", "og:image") else "medium", "missing-" + k.replace(":", "-"),
@@ -78,8 +86,11 @@ def cmd_preview(args) -> dict:
         if not re.match(r"^https?://", src, re.I):
             F.append(finding("high", "image-relative", "og:image is relative; most scrapers need an absolute https URL.", src))
             src = urllib.parse.urljoin(r.final_url, src)
-        ir = fetch(src, ua="facebookexternalhit/1.1", max_bytes=12_000_000)
-        img = {"url": src, "status": ir.status or ir.error, "content_type": ir.headers.get("content-type"),
+        fetch_src = src
+        if local and not is_local(src):
+            fetch_src = rebase(src, r.final_url)  # check the image this build serves, not production's
+        ir = fetch(fetch_src, ua="facebookexternalhit/1.1", max_bytes=12_000_000)
+        img = {"url": src, "fetched": fetch_src, "status": ir.status or ir.error, "content_type": ir.headers.get("content-type"),
                "bytes": len(ir.body)}
         if ir.error or ir.status != 200:
             F.append(finding("high", "image-unreachable", "og:image does not load (%s)." % (ir.error or ir.status), src))
@@ -99,6 +110,13 @@ def cmd_preview(args) -> dict:
                 F.append(finding("low", "image-heavy", "Image is %d KB; WhatsApp and other messaging apps may skip previews "
                                  "over roughly 300 KB (practical limit, not an official spec)." % (size // 1024)))
             w, h = img.get("width"), img.get("height")
+            dw, dh = tags.get("og:image:width"), tags.get("og:image:height")
+            if not (dw and dh):
+                F.append(finding("low", "og-image-no-dimensions", "No og:image:width / og:image:height. Without them "
+                                 "the first share on Facebook and some other platforms can show no image."))
+            elif w and h and (str(w), str(h)) != (dw.strip(), dh.strip()):
+                F.append(finding("medium", "og-image-dimensions-wrong", "og:image:width/height say %sx%s but the image "
+                                 "is %dx%d." % (dw, dh, w, h)))
             if w and h:
                 if w < 200 or h < 200:
                     F.append(finding("high", "image-too-small", "%dx%d is below the 200x200 minimum many platforms use." % (w, h)))
@@ -109,7 +127,7 @@ def cmd_preview(args) -> dict:
                     F.append(finding("low", "image-ratio", "Aspect %.2f:1; large cards crop to ~1.91:1." % ratio))
         if "og:image:alt" not in tags and "twitter:image:alt" not in tags:
             F.append(finding("low", "image-no-alt", "No og:image:alt."))
-    if tags.get("og:url") and urllib.parse.urlsplit(tags["og:url"]).netloc != urllib.parse.urlsplit(r.final_url).netloc:
+    if not local and tags.get("og:url") and urllib.parse.urlsplit(tags["og:url"]).netloc != urllib.parse.urlsplit(r.final_url).netloc:
         F.append(finding("medium", "og-url-host", "og:url is on another host.", tags["og:url"]))
     debuggers = {
         "Facebook / WhatsApp / Instagram": "https://developers.facebook.com/tools/debug/",

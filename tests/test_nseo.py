@@ -453,12 +453,12 @@ HTML = {"Content-Type": "text/html; charset=utf-8"}
 
 
 class HeadersTests(unittest.TestCase):
-    def test_clean_page_over_http_is_not_https(self):
+    def test_clean_page_on_local_host(self):
         routes = {"/ok": (200, dict(HTML, **{"Cache-Control": "max-age=60"}), "<html>hi</html>")}
         with serve(routes) as (base, _):
             _, res = run_cli("headers", base + "/ok")
         c = codes(res)
-        self.assertIn("not-https", c)
+        self.assertNotIn("not-https", c)  # local host: HTTPS checks are skipped
         self.assertNotIn("x-robots-noindex", c)
         self.assertNotIn("no-cache-control", c)
         self.assertNotIn("http-error", c)
@@ -859,6 +859,339 @@ class AbtestGapTests(unittest.TestCase):
             rows.append([d.isoformat(), "/t", "test", 100 + i % 7])
             rows.append([d.isoformat(), "/c", "control", 90 + i % 7])
         self.assertNotIn("days-missing-group", codes(self.run_csv(rows)))
+
+
+class TlsClassificationTests(unittest.TestCase):
+    def test_site_certificate_faults_stay_blockers(self):
+        from nseo_lib.core import fetch_failed
+        base = "URLError: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: "
+        for reason in ("certificate has expired", "Hostname mismatch, certificate is not valid for 'x.com'",
+                       "self-signed certificate", "certificate is not yet valid"):
+            f = fetch_failed(base + reason, "high")
+            self.assertEqual((f["code"], f["severity"]), ("tls-invalid", "blocker"), reason)
+        for reason in ("unable to get local issuer certificate", "self-signed certificate in certificate chain"):
+            f = fetch_failed(base + reason)
+            self.assertEqual((f["code"], f["severity"]), ("tls-untrusted", "info"), reason)
+
+    def test_hint_matches_the_fault(self):
+        import ssl
+        from nseo_lib.core import describe_error
+        expired = describe_error(ssl.SSLCertVerificationError("CERTIFICATE_VERIFY_FAILED certificate has expired"))
+        self.assertIn("site's TLS certificate is invalid", expired)
+        self.assertNotIn("--insecure", expired)
+        local = describe_error(ssl.SSLCertVerificationError("CERTIFICATE_VERIFY_FAILED unable to get local issuer certificate"))
+        self.assertIn("--insecure", local)
+
+
+PROD_PAGE = ("<html lang='en'><head><title>A perfectly fine page title</title>"
+             "<link rel='canonical' href='https://example.com%s'>"
+             "<link rel='alternate' hreflang='en' href='https://example.com%s'>"
+             "<link rel='alternate' hreflang='x-default' href='https://example.com%s'>"
+             "</head><body><h1>Hi</h1></body></html>")
+
+
+class LocalHostTests(unittest.TestCase):
+    """A local build points canonical/hreflang/sitemap at production; that must not raise alarms."""
+
+    def test_is_local(self):
+        from nseo_lib.core import is_local, rebase
+        for u in ("http://localhost:3000/a", "http://127.0.0.1/", "http://app.localhost/", "http://shop.test/"):
+            self.assertTrue(is_local(u), u)
+        self.assertFalse(is_local("https://example.com/"))
+        self.assertFalse(is_local("https://localhost.example.com/"))
+        self.assertEqual(rebase("https://example.com/a/b?x=1", "http://localhost:3000/zzz"),
+                         "http://localhost:3000/a/b?x=1")
+
+    def test_production_canonical_on_local_page_is_info(self):
+        res = analyze_html(PROD_PAGE % ("/p", "/p", "/p"), url="http://localhost:3000/p")
+        c = codes(res)
+        self.assertNotIn("canonical-cross-host", c)
+        self.assertNotIn("hreflang-no-self", c)
+        f = [x for x in res["findings"] if x["code"] == "canonical-production-host"][0]
+        self.assertEqual(f["severity"], "info")
+
+    def test_production_canonical_with_wrong_path_is_flagged(self):
+        res = analyze_html(PROD_PAGE % ("/other", "/p", "/p"), url="http://localhost:3000/p")
+        f = [x for x in res["findings"] if x["code"] == "canonical-production-host"][0]
+        self.assertEqual(f["severity"], "medium")
+
+    def test_cross_host_canonical_still_high_on_real_hosts(self):
+        res = analyze_html(PROD_PAGE % ("/p", "/p", "/p"), url="https://other.example.org/p")
+        self.assertIn("canonical-cross-host", codes(res))
+
+    def test_headers_on_local_host_skips_https_checks(self):
+        routes = {"/ok": (200, dict(HTML, **{"Cache-Control": "max-age=60"}), "<html>hi</html>")}
+        with serve(routes) as (base, _):
+            _, res = run_cli("headers", base + "/ok")
+        self.assertIn("local-host", codes(res))
+        self.assertNotIn("not-https", codes(res))
+        self.assertNotIn("soft-404", codes(res))
+
+    def test_sitemap_check_stays_on_local_host(self):
+        sm = ("<?xml version='1.0'?><urlset xmlns='http://www.sitemaps.org/schemas/sitemap/0.9'>"
+              "<url><loc>https://example.com/p</loc></url><url><loc>https://example.com/gone</loc></url></urlset>")
+        routes = {"/sitemap.xml": (200, {"Content-Type": "application/xml"}, sm),
+                  "/p": (200, HTML, PROD_PAGE % ("/p", "/p", "/p"))}
+        with serve(routes) as (base, _):
+            _, res = run_cli("sitemap", base + "/sitemap.xml", "--check", "2")
+        c = codes(res)
+        self.assertIn("sitemap-rebased", c)
+        self.assertNotIn("sitemap-other-host", c)
+        self.assertNotIn("sitemap-non-canonical", c)
+        by_url = {r["url"]: r for r in res["checked"]}
+        self.assertEqual(by_url["https://example.com/p"]["status"], 200)
+        self.assertTrue(by_url["https://example.com/p"]["fetched"].startswith(base))
+        self.assertEqual(by_url["https://example.com/gone"]["status"], 404)  # really missing in this build
+        self.assertIn("sitemap-non-200", c)
+
+
+class SoftNotFoundTests(unittest.TestCase):
+    def test_site_answering_200_for_anything(self):
+        class Any(_Routes):
+            def do_GET(self):
+                self._send(200, HTML, b"<html><title>Home</title></html>")
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Any)
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+        try:
+            _, res = run_cli("headers", "http://127.0.0.1:%d/" % srv.server_address[1])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        self.assertIn("soft-404", codes(res))
+
+
+class RobotsBotsTests(unittest.TestCase):
+    TXT = "User-agent: Yandex\nDisallow: /private/\n\nUser-agent: Baiduspider\nDisallow: /\n\nUser-agent: *\nDisallow: /tmp/\n"
+
+    def test_regional_engines_and_custom_bot(self):
+        routes = {"/robots.txt": (200, {"Content-Type": "text/plain"}, self.TXT)}
+        with serve(routes) as (base, _):
+            _, res = run_cli("robots", base, "--test", "/", "/private/x", "--bot", "PetalBot")
+        rows = {r["bot"]: r for r in res["bots"]}
+        self.assertEqual(rows["Baiduspider"]["/"], "BLOCK")
+        self.assertEqual(rows["YandexBot"]["/private/x"], "BLOCK")  # falls back to the Yandex group
+        self.assertEqual(rows["YandexBot"]["group"], "yandex")
+        self.assertEqual(rows["Yeti"]["/"], "allow")
+        self.assertEqual(rows["SeznamBot"]["group"], "*")
+        self.assertIn("PetalBot", rows)
+        self.assertEqual(res["groups"][0]["rules"], ["Disallow: /private/"])
+        self.assertEqual(len(res["bots"]), 23)
+
+
+class PreviewGapTests(unittest.TestCase):
+    def test_multiple_images_and_wrong_declared_size(self):
+        page = ("<html><head><meta property='og:title' content='t'><meta property='og:description' content='d'>"
+                "<meta property='og:url' content='https://example.com/p'><meta property='og:type' content='website'>"
+                "<meta name='twitter:card' content='summary_large_image'>"
+                "<meta property='og:image' content='https://example.com/a.png'>"
+                "<meta property='og:image' content='https://example.com/b.png'>"
+                "<meta property='og:image:width' content='800'><meta property='og:image:height' content='600'>"
+                "</head></html>")
+        routes = {"/p": (200, HTML, page), "/a.png": (200, {"Content-Type": "image/png"}, _png(1200, 630))}
+        with serve(routes) as (base, _):
+            _, res = run_cli("preview", base + "/p")
+        c = codes(res)
+        self.assertIn("og-image-multiple", c)
+        self.assertIn("og-image-dimensions-wrong", c)
+        self.assertNotIn("og-url-host", c)  # production og:url on a local build is expected
+        self.assertTrue(res["image"]["fetched"].startswith(base))  # image checked on this build
+        self.assertEqual(res["image"]["width"], 1200)
+
+
+class SpamReferrerTests(unittest.TestCase):
+    def test_redirect_only_for_search_visitors(self):
+        class Hacked(_Routes):
+            def do_GET(self):
+                if self.path != "/pills" and "google" in (self.headers.get("Referer") or ""):
+                    return self._send(302, {"Location": "http://localhost:%d/pills" % self.server.server_address[1]}, b"")
+                self._send(200, HTML, b"<html><title>Shop</title><body>Welcome to the shop</body></html>")
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Hacked)
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+        try:
+            _, res = run_cli("spam-scan", "http://127.0.0.1:%d/" % srv.server_address[1])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        self.assertIn("search-referrer-redirect", codes(res))
+
+    def test_clean_site_has_no_referrer_finding(self):
+        routes = {"/": (200, HTML, "<html><title>Shop</title><body>Welcome</body></html>")}
+        with serve(routes) as (base, _):
+            _, res = run_cli("spam-scan", base + "/")
+        self.assertNotIn("search-referrer-redirect", codes(res))
+        self.assertIn("search_referrer", res["comparison"])
+
+
+class StoreLintMoreTests(unittest.TestCase):
+    def test_winget_homebrew_expo_pub(self):
+        with tempfile.TemporaryDirectory() as d:
+            write(d, "Formula/foo.rb", 'class Foo < Formula\n  desc "A tool that does foo."\n  homepage "http://example.com"\nend\n')
+            write(d, "manifests/Acme.Foo.locale.en-US.yaml",
+                  "PackageIdentifier: Acme.Foo\nPackageLocale: en-US\nShortDescription: %s\nTags:\n%s" % (
+                      "x" * 300, "".join("- t%d\n" % i for i in range(17))))
+            write(d, "app/app.json", json.dumps({"expo": {"name": "My App", "ios": {"bundleIdentifier": "a.b.c"}}}))
+            write(d, "pkg/pubspec.yaml", "name: pkg\ndescription: short\ntopics:\n  - a\n")
+            write(d, "flutterapp/pubspec.yaml", "name: app\npublish_to: none\n")
+            _, res = run_cli("store-lint", d)
+        c = codes(res)
+        for code in ("brew-desc-article", "brew-desc-period", "brew-desc-name", "brew-homepage-http",
+                     "winget-short-description-long", "winget-too-many-tags", "expo-missing-android-id",
+                     "pub-description-length", "pub-no-repository", "flutter-app"):
+            self.assertIn(code, c)
+        self.assertNotIn("expo-missing-ios-id", c)
+        self.assertEqual(len(res["surfaces"]), 5)
+
+
+class ScoreTests(unittest.TestCase):
+    def _score(self, *results):
+        with tempfile.TemporaryDirectory() as d:
+            paths = []
+            for i, r in enumerate(results):
+                paths.append(os.path.join(d, "%d.json" % i))
+                with open(paths[-1], "w", encoding="utf-8") as fh:
+                    json.dump(r, fh)
+            return run_cli("score", *paths)
+
+    def test_rubric_worked_example(self):
+        # scoring-rubric.md: 180 pages; high on 12 pages (6.7% -> 0.7) + medium on 40 pages (22% -> 0.7) = 75.5
+        crawl = {"command": "crawl", "start": "https://example.com/", "pages_crawled": 180, "html_pages": 180,
+                 "hreflang_pages": 0, "page_issues": {},
+                 "findings": [
+                     {"severity": "high", "code": "canonical-target-bad", "message": "x", "evidence": list(range(12))},
+                     {"severity": "medium", "code": "duplicate-titles", "message": "40 title values are shared."}]}
+        rc, res = self._score(crawl)
+        self.assertEqual(rc, 0)
+        cat3 = [c for c in res["categories"] if c["category"].startswith("3.")][0]
+        self.assertEqual(cat3["score"], 75.5)
+        self.assertEqual(len(res["categories"]), 7)  # hreflang N/A, weights rescaled
+        self.assertAlmostEqual(sum(c["weight"] for c in res["categories"]), 100, delta=0.2)
+        self.assertEqual(res["total"], 96)
+        self.assertEqual(res["band"], "Healthy")
+
+    def test_blocker_cap_and_no_double_count(self):
+        crawl = {"command": "crawl", "pages_crawled": 10, "html_pages": 10, "hreflang_pages": 3,
+                 "page_issues": {"noindex": {"severity": "blocker", "pages": 2},
+                                 "title-missing": {"severity": "high", "pages": 1}},
+                 "findings": [{"severity": "high", "code": "noindex-pages", "message": "2 crawled pages are noindex"},
+                              {"severity": "high", "code": "soft-404", "message": "A made-up URL returns 200"}]}
+        robots = {"command": "robots", "findings": [{"severity": "blocker", "code": "search-bot-blocked", "message": "x"}]}
+        headers = {"command": "headers", "findings": [{"severity": "high", "code": "soft-404", "message": "x"},
+                                                      {"severity": "low", "code": "no-cache-control", "message": "x"}]}
+        _, res = self._score(crawl, robots, headers)
+        self.assertEqual(len(res["categories"]), 8)
+        self.assertTrue(res["total"] <= 49)
+        self.assertEqual(res["blockers"], ["search-bot-blocked"])  # per-page noindex is covered by noindex-pages
+        cat2 = [c for c in res["categories"] if c["category"].startswith("2.")][0]
+        self.assertEqual(len(cat2["issues"]), 1)  # soft-404 from two commands counts once
+        self.assertEqual(cat2["score"], 75.0)
+        self.assertIn("unscored-findings", codes(res))
+
+    def test_needs_crawl_output(self):
+        rc, res = self._score({"command": "robots", "findings": []})
+        self.assertEqual(rc, 1)
+        self.assertIn("error", res)
+
+    def test_every_site_finding_code_has_a_category(self):
+        import re as _re
+        from nseo_lib import score
+        lib = os.path.join(os.path.abspath(SCRIPTS), "nseo_lib")
+        outside = {"no-compression", "no-charset", "no-cache-control", "rate-limited", "not-html", "crawl-delay",
+                   "changefreq-priority", "data-nosnippet", "start-redirected", "local-host", "regression"}
+        missing = []
+        for name in ("crawl.py", "page.py", "robots.py", "sitemap.py"):
+            with open(os.path.join(lib, name), encoding="utf-8") as fh:
+                for code in _re.findall(r'finding\("(?:blocker|high|medium|low|info)"(?: if [^,]+)?,\s*"([a-z0-9-]+)"', fh.read()):
+                    if score.category_of(code) is None and code not in outside:
+                        missing.append(code)
+        self.assertEqual(missing, [])
+
+    def test_crawl_output_feeds_score(self):
+        page = "<html lang='en'><head><title>Home page of the test site</title></head><body><h1>x</h1><a href='/b'>b</a></body></html>"
+        routes = {"/": (200, HTML, page), "/b": (200, HTML, page)}
+        with serve(routes) as (base, _), tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "crawl.json")
+            _, crawl = run_cli("crawl", base + "/", "--no-sitemap", "--out", out)
+            self.assertEqual(crawl["html_pages"], 2)
+            self.assertEqual(crawl["page_issues"]["description-missing"], {"severity": "medium", "pages": 2})
+            self.assertNotIn("_issues", crawl["pages"][0])
+            rc, res = run_cli("score", out)
+        self.assertEqual(rc, 0)
+        self.assertTrue(0 < res["total"] < 100)
+
+
+class GscTests(unittest.TestCase):
+    def _csv(self, d, name, header, rows):
+        path = os.path.join(d, name)
+        with open(path, "w", newline="", encoding="utf-8") as fh:
+            w = csv.writer(fh)
+            w.writerow(header)
+            w.writerows(rows)
+        return path
+
+    def test_ui_queries_export(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = self._csv(d, "Queries.csv", ["Top queries", "Clicks", "Impressions", "CTR", "Position"], [
+                ["acme shoes", "900", "1,000", "90%", "1.0"],
+                ["running shoes", "5", "2,000", "0.25%", "2.1"],
+                ["trail shoes review", "20", "3,000", "0.67%", "8.4"],
+                ["tiny query", "1", "10", "10%", "9.0"]])
+            rc, res = run_cli("gsc", p, "--brand", "acme")
+        self.assertEqual(rc, 0)
+        self.assertEqual(res["totals"], {"clicks": 926, "impressions": 6010})
+        self.assertEqual([r["query"] for r in res["striking_distance"]], ["trail shoes review"])
+        self.assertEqual([r["query"] for r in res["low_ctr"]], ["running shoes"])
+        self.assertIn("low-ctr-queries", codes(res))
+        self.assertTrue(any("cannibalization" in s for s in res["skipped"]))
+        self.assertGreater(res["brand_share_pct"], 90)
+
+    def test_cannibalization_and_decline_from_dated_export(self):
+        rows = []
+        start = dt.date(2026, 1, 1)
+        for i in range(28):
+            day = (start + dt.timedelta(days=i)).isoformat()
+            late = i >= 14
+            rows.append([day, "blue widgets", "https://e.com/a", 2 if late else 10, 100, 4.0])
+            rows.append([day, "blue widgets", "https://e.com/b", 5, 80, 6.0])
+            rows.append([day, "red widgets", "https://e.com/c", 8, 90, 3.0])
+        with tempfile.TemporaryDirectory() as d:
+            p = self._csv(d, "api.csv", ["date", "query", "page", "clicks", "impressions", "position"], rows)
+            _, res = run_cli("gsc", p)
+        self.assertEqual([c["query"] for c in res["cannibalization"]], ["blue widgets"])
+        self.assertEqual(len(res["cannibalization"][0]["pages"]), 2)
+        self.assertEqual([r["page"] for r in res["declining"]], ["https://e.com/a"])
+        self.assertEqual(res["declining"][0]["change_pct"], -80.0)
+        self.assertEqual(len(res["daily"]), 28)
+        self.assertIn("declining-pages", codes(res))
+
+    def test_compare_file_and_bad_csv(self):
+        with tempfile.TemporaryDirectory() as d:
+            head = ["Top pages", "Clicks", "Impressions", "CTR", "Position"]
+            old = self._csv(d, "old.csv", head, [["https://e.com/a", 100, 1000, "10%", 3], ["https://e.com/b", 50, 500, "10%", 4]])
+            new = self._csv(d, "new.csv", head, [["https://e.com/a", 40, 900, "4.4%", 6], ["https://e.com/b", 55, 500, "11%", 4]])
+            _, res = run_cli("gsc", new, "--compare", old)
+            self.assertEqual([r["page"] for r in res["declining"]], ["https://e.com/a"])
+            bad = self._csv(d, "bad.csv", ["a", "b"], [[1, 2]])
+            rc, res = run_cli("gsc", bad)
+        self.assertEqual(rc, 1)
+        self.assertIn("error", res)
+
+
+class AbtestMetricTests(unittest.TestCase):
+    def test_metric_impressions_column(self):
+        rows = []
+        for i in range(30):
+            day = (dt.date(2026, 3, 1) + dt.timedelta(days=i)).isoformat()
+            for g, base in (("test", 100), ("control", 100)):
+                rows.append([day, "/p", g, base + (i % 3) + (40 if g == "test" and i >= 15 else 0)])
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "t.csv")
+            with open(p, "w", newline="", encoding="utf-8") as fh:
+                w = csv.writer(fh)
+                w.writerow(["date", "page", "group", "impressions"])
+                w.writerows(rows)
+            _, res = run_cli("abtest", p, "--change-date", "2026-03-16", "--metric", "impressions")
+        self.assertEqual(res["metric"], "impressions")
+        self.assertEqual(res["verdict"], "positive")
 
 
 if __name__ == "__main__":

@@ -5,8 +5,10 @@ import os
 import re
 import urllib.parse
 
-from .core import (Response, fetch, fetch_failed, finding, is_html, jsonld_types, normalize_url, parse_html,
-                   sort_findings, count_findings, ensure_url)
+import secrets
+
+from .core import (Response, fetch, fetch_failed, finding, is_html, is_local, jsonld_types, normalize_url,
+                   origin, parse_html, sort_findings, count_findings, ensure_url)
 
 HREFLANG_RE = re.compile(r"^(x-default|[a-z]{2,3}(-[a-z]{4})?(-(?!uk$)[a-z]{2})?)$", re.I)  # no UN M.49 (es-419); UK -> GB
 
@@ -60,6 +62,7 @@ def analyze_html(html: str, url: str | None = None, headers: dict | None = None,
     p = parse_html(html)
     F = []
     is_https = bool(url and url.startswith("https://"))
+    local = is_local(url)  # a local build normally points its canonical, hreflang and og:url at production
 
     # --- title / description
     title = p.title
@@ -113,7 +116,13 @@ def analyze_html(html: str, url: str | None = None, headers: dict | None = None,
         canonical = normalize_url(raw, url) if url else raw
         if url and canonical:
             cu, uu = urllib.parse.urlsplit(canonical), urllib.parse.urlsplit(url)
-            if cu.netloc and cu.netloc != uu.netloc:
+            if cu.netloc and cu.netloc != uu.netloc and local and not is_local(canonical):
+                same = (cu.path or "/") == (uu.path or "/")
+                F.append(finding("info" if same else "medium", "canonical-production-host",
+                                 "Local build: canonical points at the production host%s." % (
+                                     " with the same path (expected)" if same else " but a DIFFERENT path than this page"),
+                                 canonical))
+            elif cu.netloc and cu.netloc != uu.netloc:
                 F.append(finding("high", "canonical-cross-host",
                                  "Canonical points to another host; this page will likely drop out of the index.",
                                  canonical))
@@ -171,6 +180,9 @@ def analyze_html(html: str, url: str | None = None, headers: dict | None = None,
             F.append(finding("medium", "hreflang-invalid-code", "Invalid hreflang codes (use ISO 639-1 language, optional ISO 3166-1 region).", bad))
         if url:
             selfs = [h for h in hreflang if normalize_url(h["href"] or "", url) in (normalize_url(url), canonical)]
+            if local and not selfs:  # production hrefs on a local build: compare paths only
+                here = urllib.parse.urlsplit(url).path or "/"
+                selfs = [h for h in hreflang if (urllib.parse.urlsplit(h["href"] or "").path or "/") == here]
             if not selfs:
                 F.append(finding("medium", "hreflang-no-self", "hreflang set has no self-referencing entry."))
         if not any((h["hreflang"] or "").lower() == "x-default" for h in hreflang):
@@ -286,6 +298,17 @@ def cmd_page(args) -> dict:
     return res
 
 
+def soft_404_probe(url: str, ua: str | None = None):
+    """Request a made-up URL on `url`'s host; a 200 answer means the site serves soft 404s."""
+    probe = origin(url) + "/nseo-probe-" + secrets.token_hex(6)
+    pr = fetch(probe, ua=ua)
+    if pr.error or pr.status != 200:
+        return None
+    return finding("high", "soft-404", "A made-up URL returns 200 instead of 404/410%s. Search engines treat such "
+                   "pages as soft 404s and spend crawl budget on them." % (
+                       " (after redirecting to %s)" % pr.final_url if pr.chain else ""), probe)
+
+
 SECURITY_HEADERS = ["strict-transport-security", "content-security-policy", "x-content-type-options",
                     "x-frame-options", "referrer-policy", "permissions-policy"]
 
@@ -322,8 +345,15 @@ def cmd_headers(args) -> dict:
             if hr.status not in (301, 308) or not loc.startswith("https://"):
                 F.append(finding("high", "http-not-redirected",
                                  "http:// does not permanently redirect to https:// (status %d)." % hr.status, loc or None))
+    elif is_local(r.final_url):
+        F.append(finding("info", "local-host", "Local host: HTTPS, HSTS and http->https redirect checks were skipped. "
+                         "Check them on the deployed site."))
     else:
         F.append(finding("high", "not-https", "Final URL is not HTTPS."))
+    if r.status == 200:
+        soft = soft_404_probe(r.final_url, args.ua or "browser")
+        if soft:
+            F.append(soft)
     missing_sec = [x for x in SECURITY_HEADERS[1:] if x not in h]
     if missing_sec:
         F.append(finding("info", "security-headers-missing", "Missing security headers (not a ranking factor, but "

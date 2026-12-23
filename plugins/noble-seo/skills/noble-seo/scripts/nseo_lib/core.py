@@ -14,7 +14,7 @@ import urllib.request
 import zlib
 from html.parser import HTMLParser
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 UAS = {
     "default": "Mozilla/5.0 (compatible; noble-seo/%s; +https://github.com/nasrealam/noble-seo)" % VERSION,
@@ -146,16 +146,32 @@ def describe_error(e: Exception) -> str:
     msg = "%s: %s" % (type(e).__name__, e)
     reason = getattr(e, "reason", e)
     if isinstance(reason, ssl.SSLCertVerificationError) or "CERTIFICATE_VERIFY_FAILED" in msg:
-        msg += (" -- TLS certificate could not be verified. This is usually this machine's trust store "
-                "(proxy, antivirus or missing CA bundle), not the site. Use --insecure to proceed "
-                "(local checks only; findings are not trustworthy evidence about the site's certificate).")
+        if tls_site_fault(msg):
+            msg += (" -- The site's TLS certificate is invalid (expired, wrong host name or self-signed). "
+                    "Browsers and crawlers will refuse it too.")
+        else:
+            msg += (" -- TLS certificate could not be verified. This is usually this machine's trust store "
+                    "(proxy, antivirus or missing CA bundle), but an incomplete certificate chain on the "
+                    "site looks the same: confirm in a browser or an SSL checker. Use --insecure to proceed "
+                    "(findings are then not evidence about the site's certificate).")
     return msg
+
+
+def tls_site_fault(error: str) -> bool:
+    """True when a certificate failure is clearly the site's fault rather than local trust."""
+    e = (error or "").lower()
+    if "in certificate chain" in e:  # self-signed root injected by a proxy or antivirus
+        return False
+    return any(x in e for x in ("has expired", "not yet valid", "hostname mismatch", "not valid for",
+                                "self-signed certificate", "self signed certificate"))
 
 
 def fetch_failed(error, severity: str = "blocker", prefix: str = "") -> dict:
     """Finding for a failed fetch. TLS-trust failures are about this machine, not the site."""
     error = str(error)
     if "CERTIFICATE_VERIFY_FAILED" in error:
+        if tls_site_fault(error):
+            return finding("blocker", "tls-invalid", prefix + error)
         return finding("info", "tls-untrusted", error)
     return finding(severity, "fetch-failed", prefix + error)
 
@@ -243,6 +259,18 @@ def normalize_url(url: str, base: str | None = None) -> str | None:
 def origin(url: str) -> str:
     p = urllib.parse.urlsplit(url)
     return "%s://%s" % (p.scheme, p.netloc)
+
+
+def is_local(url: str | None) -> bool:
+    """True for a development host (localhost, loopback, *.localhost, *.local, *.test)."""
+    host = (urllib.parse.urlsplit(url or "").hostname or "").lower()
+    return host in ("localhost", "127.0.0.1", "::1", "0.0.0.0") or host.endswith((".localhost", ".local", ".test"))
+
+
+def rebase(url: str, onto: str) -> str:
+    """`url`'s path and query on `onto`'s scheme and host (production URL -> local server)."""
+    p, o = urllib.parse.urlsplit(url), urllib.parse.urlsplit(onto)
+    return urllib.parse.urlunsplit((o.scheme, o.netloc, p.path or "/", p.query, ""))
 
 
 def ensure_url(target: str) -> str:
